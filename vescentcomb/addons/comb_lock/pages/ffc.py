@@ -1,6 +1,8 @@
 """FFC-100 comb page."""
 from __future__ import annotations
 
+import numpy as np
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QWidget
 
@@ -63,7 +65,7 @@ class FFCPage(Page):
 
         # temperatures ---------------------------------------------------------------------------
         p = W.Panel("Temperatures · read only")
-        self.t_temps = W.table(["Stage", "Actual (°C)", "Error"], 3)
+        self.t_temps = W.table(["Stage", "Setpoint (°C)", "Actual (°C)", "Error (m°C)"], 3)
         self.t_temps.setMaximumHeight(130)
         p.add(self.t_temps)
         g.addWidget(p, 1, 0)
@@ -109,12 +111,19 @@ class FFCPage(Page):
         g.setColumnStretch(1, 1)
 
         # trend -----------------------------------------------------------------------------------------
-        p = W.Panel("Trend · cavity, setpoint (°C) and PZT out (V)")
-        self.plot = W.plot(170)
-        self.c_cav = self.plot.plot(pen=W.pen(T.PLOT2))
-        self.c_set = self.plot.plot(pen=W.pen(T.MUTED, 1, True))
+        p = W.Panel("Trends")
+        self.plot = W.time_plot(W.plot(190, "°C", "minutes"))
+        W.legend(self.plot)
+        self.i_cav = W.Inset(self.plot, "{:.4f}", "°C")
+        self.c_cav = self.plot.plot(pen=W.pen(T.PLOT2, 1.6), name="cavity temperature")
+        self.c_set = self.plot.plot(pen=W.pen(T.MUTED, 1.2, True), name="setpoint")
+        self.p_pzt = W.time_plot(W.plot(190, "V", "minutes"))
+        W.legend(self.p_pzt)
+        self.i_pzt = W.Inset(self.p_pzt, "{:.3f}", "V")
+        self.c_pzt = self.p_pzt.plot(pen=W.pen(T.PLOT3, 1.6), name="PZT output")
         self.hist = W.History()
-        p.add(self.plot)
+        p.add(W.hbox(W.vbox_widget(W.label("Cavity temperature (°C)", "lbl"), self.plot),
+                     W.vbox_widget(W.label("PZT output (V)", "lbl"), self.p_pzt)))
         self.v.addWidget(p)
         self.v.addStretch(1)
         self._paint_state(None)
@@ -144,7 +153,19 @@ class FFCPage(Page):
                      ("Amplifier", s.get("amp_temp"), s.get("amp_temp_error")),
                      ("Cavity", s.get("cav_temp"), s.get("cav_temp_error"))]
             for r, (n, a, e) in enumerate(temps):
-                W.set_row(self.t_temps, r, [n, W.fmt_num(a, "{:.4f}"), W.fmt_num(e, "{:+.4f}")])
+                # the FFC reports the error as actual − setpoint in m°C (cavity: 30.3234 °C, +0.218 m°C vs
+                # CATSETP? 30.32318). Only the cavity setpoint can be read; the others are actual − error.
+                if n == "Cavity" and isinstance(s.get("cav_setpoint"), float):
+                    sp, how = s["cav_setpoint"], "read (CATSETP?)"
+                elif isinstance(a, float) and isinstance(e, float):
+                    sp, how = a - e / 1000.0, "derived: actual − error"
+                else:
+                    sp, how = None, ""
+                W.set_row(self.t_temps, r, [n, W.fmt_num(sp, "{:.4f}"), W.fmt_num(a, "{:.4f}"),
+                                            W.fmt_num(e, "{:+.3f}")])
+                it = self.t_temps.item(r, 1)
+                if it is not None:
+                    it.setToolTip(how)
             self.settings.save_device_state(self.ROLE, {k: v for k, v in s.items() if k != "idn"})
         self.call(lambda d: d.snapshot(), done)
 
@@ -161,11 +182,9 @@ class FFCPage(Page):
         self.pill_slow.set("On" if slow else "Off", "ok" if slow else "idle")
         self.seg_slow.set_index(1 if slow else 0)
         self.warn_slow.setVisible(False)          # v0.4: no warnings
-        self.hist.add(cav=d.get("cav_temp"), set=d.get("cav_setpoint"))
-        t, y = self.hist.series("cav")
-        self.c_cav.setData(t, y)
-        t, y = self.hist.series("set")
-        self.c_set.setData(t, y)
+        self.hist.add(cav=d.get("cav_temp"), set=d.get("cav_setpoint"), pzt=d.get("pzt_output"))
+        if self.isVisible():                         # recorded always, drawn while on screen
+            self._draw_trends()
         # currents are cheap to fetch alongside
         self.call(lambda dev: (dev.osc_current(), dev.amp_current()), self._currents)
 
@@ -233,3 +252,15 @@ class FFCPage(Page):
         g, o = self.e_sgain.value(), self.e_soff.value()
         self.call(lambda d: (d.set_slow_servo_gain(g), d.set_slow_servo_offset(o)),
                   lambda r: self.reread(), log=f"SLSRVGN {g} · SLSRVOS {o}")
+
+    def _draw_trends(self):
+        for key, curve in (("cav", self.c_cav), ("set", self.c_set), ("pzt", self.c_pzt)):
+            curve.setData(*self.hist.series(key))
+        self.i_cav.show_from(self.hist, "cav")
+        self.i_pzt.show_from(self.hist, "pzt")
+        W.fit_time(self.plot)
+        W.fit_time(self.p_pzt)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._draw_trends()

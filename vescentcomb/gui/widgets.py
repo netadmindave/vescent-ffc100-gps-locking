@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (
+from PySide6.QtWidgets import (QStyledItemDelegate, 
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSlider, QSpinBox, QTableWidget,
@@ -393,33 +393,202 @@ def pen(color: str, width: float = 1.5, dash: bool = False):
 
 
 class History:
-    """Rolling time series for trend plots."""
+    """Trend data for the last ``window_s`` seconds (default 1 h), plus the min / max of each series since the
+    session started (kept as two numbers, so they cost nothing however long the app runs)."""
 
-    def __init__(self, maxlen: int = 3600):
+    def __init__(self, window_s: float = 3600.0, maxlen: int = 20000):
+        self.window_s = window_s
         self.t = collections.deque(maxlen=maxlen)
         self.y: Dict[str, collections.deque] = {}
         self.maxlen = maxlen
+        self.lo: Dict[str, float] = {}
+        self.hi: Dict[str, float] = {}
+        self.t0 = time.time()
+        # per-minute min/max for the last 24 h (≤ 1440 small entries) → "last day or session" extremes
+        self.minutes: collections.deque = collections.deque()
 
     def add(self, **vals):
-        self.t.append(time.time())
+        now = time.time()
+        self.t.append(now)
         for k, v in vals.items():
             self.y.setdefault(k, collections.deque([float("nan")] * (len(self.t) - 1), maxlen=self.maxlen))
-            self.y[k].append(float(v) if isinstance(v, (int, float)) and v is not None else float("nan"))
+            f = float(v) if isinstance(v, (int, float)) and v is not None else float("nan")
+            self.y[k].append(f)
+            if f == f:                                   # not NaN
+                self.lo[k] = min(self.lo.get(k, f), f)
+                self.hi[k] = max(self.hi.get(k, f), f)
+                m = int(now // 60)
+                if not self.minutes or self.minutes[-1][0] != m:
+                    self.minutes.append((m, {}))
+                    while self.minutes and m - self.minutes[0][0] >= 1440:
+                        self.minutes.popleft()
+                b = self.minutes[-1][1]
+                lo_hi = b.get(k)
+                b[k] = (min(lo_hi[0], f), max(lo_hi[1], f)) if lo_hi else (f, f)
         for k in self.y:
             if len(self.y[k]) < len(self.t):
                 self.y[k].append(float("nan"))
+        while self.t and now - self.t[0] > self.window_s:     # older than the window: drop
+            self.t.popleft()
+            for d in self.y.values():
+                if d:
+                    d.popleft()
 
     def series(self, key: str):
+        """(minutes before now, values) for the window — NaNs (other series' samples) removed."""
         import numpy as np
         if not self.t:
             return np.array([]), np.array([])
-        t = np.array(self.t) - self.t[-1]
-        return t / 60.0, np.array(self.y.get(key, [float("nan")] * len(self.t)))
+        t = (np.array(self.t) - time.time()) / 60.0
+        y = np.array(self.y.get(key, [float("nan")] * len(self.t)))
+        ok = np.isfinite(y)
+        return t[ok], y[ok]
+
+    def extremes(self, key: str):
+        """(min, max) since the session started, or (None, None)."""
+        return self.lo.get(key), self.hi.get(key)
+
+    def extremes_day(self, key: str):
+        """(min, max) over the last 24 h or the session, whichever is shorter."""
+        v = [b[key] for _, b in self.minutes if key in b]
+        if not v:
+            return None, None
+        return min(x[0] for x in v), max(x[1] for x in v)
+
+    def extremes_hour(self, key: str):
+        """(min, max) over the data shown (the last hour)."""
+        _, y = self.series(key)
+        return (float(y.min()), float(y.max())) if len(y) else (None, None)
+
+    def day_label(self) -> str:
+        h = (time.time() - self.t0) / 3600
+        return "last 24 h" if h >= 24 else (f"session {h:.1f} h" if h >= 1 else f"session {h * 60:.0f} min")
+
+
+def time_plot(plot, minutes: float = 60.0, y_range=None):
+    """A trend plot of the last ``minutes`` at most: the x-axis follows the data (fit_time) and stops growing at
+    ``minutes``. Optionally a fixed y range."""
+    plot._max_minutes = minutes
+    plot.setXRange(-1.0, 0, padding=0)
+    plot.getPlotItem().enableAutoRange(x=False)
+    pi = plot.getPlotItem()
+    pi.setDownsampling(auto=True, mode="peak")      # at most ~1 point per pixel (peaks kept)
+    pi.setClipToView(True)                            # only the visible part is drawn
+    plot.setLimits(xMin=-minutes, xMax=0.5)
+    if y_range is not None:
+        plot.setYRange(*y_range, padding=0)
+        plot.getPlotItem().enableAutoRange(y=False)
+    return plot
+
+
+def fit_time(plot):
+    """x-axis = the data actually held: grows from the start of the session up to the plot's maximum (1 h)."""
+    cap = getattr(plot, "_max_minutes", 60.0)
+    lo = 0.0
+    for item in plot.getPlotItem().listDataItems():
+        x = item.xData
+        if x is not None and len(x):
+            lo = min(lo, float(x[0]) if x[0] == x[0] else float(min(x)))
+    span = min(cap, max(1.0, -lo))
+    plot.setXRange(-span, 0, padding=0)
+
+
+class Freshness(QLabel):
+    """"updated 12 s ago" in the top-left corner of a plot that is refreshed on demand / on a timer."""
+    _all = []
+    _timer = None
+
+    def __init__(self, plot, pos=(52, 6)):
+        super().__init__(plot)
+        self.setStyleSheet("background: rgba(20,24,30,200); color: #9AA4B2; border: 1px solid #2E3746; "
+                           "border-radius: 4px; padding: 2px 6px; font-size: 11px;")
+        self.move(*pos)
+        self.t = None
+        self._tick()
+        Freshness._all.append(self)
+        if Freshness._timer is None:                       # one timer for every label
+            from PySide6.QtCore import QTimer
+            Freshness._timer = QTimer()
+            Freshness._timer.timeout.connect(Freshness._tick_all)
+            Freshness._timer.start(1000)
+        self.destroyed.connect(lambda *_: Freshness._all.remove(self) if self in Freshness._all else None)
+
+    def mark(self):
+        self.t = time.time()
+        self._tick()
+
+    @staticmethod
+    def ago(sec: float) -> str:
+        if sec < 60:
+            return f"{sec:.0f} s ago"
+        if sec < 3600:
+            return f"{sec / 60:.0f} min ago"
+        return f"{sec / 3600:.1f} h ago"
+
+    def _tick(self):
+        self.setText("not updated yet" if self.t is None else f"updated {self.ago(time.time() - self.t)}")
+        self.adjustSize()
+
+    @classmethod
+    def _tick_all(cls):
+        for f in list(cls._all):
+            try:
+                if f.isVisible():
+                    f._tick()
+            except RuntimeError:                            # widget already deleted
+                cls._all.remove(f)
+
+
+class Inset(QLabel):
+    """Small read-out in the top-left corner of a plot: min / max since the session started."""
+
+    def __init__(self, plot, fmt: str = "{:.4g}", unit: str = ""):
+        super().__init__(plot)
+        self.fmt, self.unit = fmt, unit
+        self.setStyleSheet("background: rgba(20,24,30,200); color: #C5CCD5; border: 1px solid #2E3746; "
+                           "border-radius: 4px; padding: 2px 6px; font-size: 11px;")
+        self.move(52, 6)
+        self.setText("session: —")
+        self.adjustSize()
+        self.raise_()
+
+    def show_extremes(self, lo, hi):
+        if lo is None or hi is None:
+            return
+        u = f" {self.unit}" if self.unit else ""
+        self.setText(f"session  min {self.fmt.format(lo)} · max {self.fmt.format(hi)}{u}")
+        self.adjustSize()
+
+    def show_from(self, hist, key: str, extra: str = ""):
+        """Two lines: min / max over the last hour, and over the last 24 h or the session (shorter)."""
+        f, u = self.fmt.format, (f" {self.unit}" if self.unit else "")
+        h_lo, h_hi = hist.extremes_hour(key)
+        d_lo, d_hi = hist.extremes_day(key)
+        if h_lo is None and d_lo is None:
+            return
+        lines = []
+        if h_lo is not None:
+            lines.append(f"last hour   min {f(h_lo)} · max {f(h_hi)}{u}")
+        if d_lo is not None:
+            lines.append(f"{hist.day_label():<11} min {f(d_lo)} · max {f(d_hi)}{u}")
+        if extra:
+            lines.append(extra)
+        self.setText("\n".join(lines))
+        self.adjustSize()
 
 
 # ---- tables ------------------------------------------------------------------------------------
+class _CenterDelegate(QStyledItemDelegate):
+    """Cell text centred (left-justified cells in wide columns were hard to read)."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.displayAlignment = Qt.AlignCenter
+
+
 def table(headers: Sequence[str], rows: int = 0, stretch_last: bool = True) -> QTableWidget:
     t = QTableWidget(rows, len(headers))
+    t.setItemDelegate(_CenterDelegate(t))
     t.setHorizontalHeaderLabels(list(headers))
     t.verticalHeader().setVisible(False)
     t.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -572,3 +741,44 @@ def fmt_num(v, f: str = "{:.4f}") -> str:
         return f.format(v)
     except (ValueError, TypeError):
         return str(v)
+
+
+
+def legend(plot, corner: str = "top-right"):
+    """A legend in a corner of a plot; curves added afterwards with name="…" appear in it."""
+    off = {"top-right": (-8, 8), "top-left": (8, 8), "bottom-right": (-8, -8), "bottom-left": (8, -8)}[corner]
+    lg = plot.addLegend(offset=off, labelTextSize="8pt")
+    try:
+        lg.setBrush(pg.mkBrush(20, 24, 30, 200))
+    except Exception:
+        pass
+    return lg
+
+
+REFRESH_CHOICES = [("1 s", 1), ("2 s", 2), ("5 s", 5), ("10 s", 10), ("30 s", 30), ("1 min", 60)]
+
+
+def refresh_every(settings, key: str, default_s: int = 5, on: bool = True):
+    """"Auto-refresh every [5 s ▾]": a checkbox and an interval list, both remembered. Returns
+    (container, checkbox, combo); combo.currentData() is the interval in seconds."""
+    from PySide6.QtWidgets import QWidget
+    ck = bind(settings, f"{key}.on", QCheckBox("Auto-refresh every"), on)
+    cb = bind(settings, f"{key}.s", combo(REFRESH_CHOICES, default_s), default_s)
+    box = QWidget()
+    h = QHBoxLayout(box)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.setSpacing(6)
+    h.addWidget(ck)
+    h.addWidget(cb)
+    return box, ck, cb
+
+
+def vbox_widget(*items, spacing: int = 6) -> QWidget:
+    """Widgets stacked in a container widget (e.g. a caption above a plot)."""
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(spacing)
+    for it in items:
+        lay.addWidget(it)
+    return w

@@ -47,8 +47,7 @@ class OPLPage(Page):
                     [W.button("Restore last session…", slot=self.restore_last_session),
                      W.button("Read all settings", slot=self.reread),
                      W.button("Snapshot → CSV", slot=self.save_snapshot_csv)])
-        self.v.addLayout(W.hbox(self.c_unit, W.button("Identify", slot=self.identify,
-                                                      tip="Flash this unit's backlight"), None))
+        self.c_unit.hide()                         # unit chooser / Identify row removed (not needed on this bench)
         self.bridge = _Bridge()
         self.bridge.trial.connect(self._on_trial)
         self.bridge.log.connect(lambda m: self.hub.emit_log(self.ROLE.upper(), m))
@@ -86,7 +85,8 @@ class OPLPage(Page):
         p.add(W.hbox(self.r_meas, self.r_err, self.r_ref, None))
         self.e_target = W.dspin(100.0, 10, 20000, 6, 0.001, "MHz")
         p.add(W.hbox(W.field("Target beat · BNTGT (DDS ref only)", self.e_target),
-                     W.button("Set", "primary", self.set_target)))
+                     W.button("Set", "primary", self.set_target),
+                     W.button("Recalibrate drift (+8 Hz, 3 s, back)", slot=self.refresh_target)))
         self.l_pll = W.label("PLL out", "lbl")
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -134,9 +134,11 @@ class OPLPage(Page):
         g.addWidget(p, 1, 0)
 
         p = W.Panel("Beat error (Hz) and PLL out (V)")
-        self.plot = W.plot(220)
-        self.c_err = self.plot.plot(pen=W.pen(T.PLOT1))
-        self.c_out = self.plot.plot(pen=W.pen(T.PLOT2))
+        self.plot = W.time_plot(W.plot(220, "", "minutes"))
+        W.legend(self.plot)
+        self.c_err = self.plot.plot(pen=W.pen(T.PLOT1), name="beat error (Hz)")
+        self.c_out = self.plot.plot(pen=W.pen(T.PLOT2), name="PLL out (V)")
+        self.i_err = W.Inset(self.plot, "{:+.1f}", "Hz")
         self.hist = W.History()
         p.add(self.plot)
         g.addWidget(p, 1, 1)
@@ -408,8 +410,11 @@ class OPLPage(Page):
         has = isinstance(b, float) and b > 1.0
         self.pill_beat.set("Beat present" if has else "No beat on counter", "ok" if has else "warn")
         self.r_meas.set(b if has else "no beat", "si:Hz:1e6:10", None if has else T.WARN)
-        off = self.settings.get("ui.lock.counter_offset_hz", 31.0) if self.ROLE == "opl1" else 0.0
-        err = (t - off / 1e6 - b) * 1e6 if has and isinstance(t, float) else None
+        if self.ROLE == "opl1":                  # display: the offset learned while locked, once there is one
+            from ..counter_offset import CounterOffsetLearner
+            err = CounterOffsetLearner(self.settings).error_hz(d) if has else None
+        else:
+            err = (t - b) * 1e6 if has and isinstance(t, float) else None
         win = self.settings.get("ui.lock.window_hz", 8.0)
         self.r_err.set(err, "si:Hz:1:4:+", T.OK if err is not None and abs(err) <= win else T.WARN)
         self.r_ref.set(d.get("reference"), "si:Hz:1e6:10")
@@ -420,10 +425,8 @@ class OPLPage(Page):
         self.l_err.setText(f"error {W.fmt_num(d.get('error_v'), '{:.3f}')} V")
         self.ck_hold.setChecked(bool(d.get("hold")))
         self.hist.add(err=err, out=out)
-        tt, y = self.hist.series("err")
-        self.c_err.setData(tt, y)
-        tt, y = self.hist.series("out")
-        self.c_out.setData(tt, y)
+        if self.isVisible():                         # recorded always, drawn while on screen
+            self._draw_trend()
         self._has_beat = has
 
     # --------------------------------------------------------------------------------- actions
@@ -433,6 +436,11 @@ class OPLPage(Page):
                 self.seg_servo.set_index(0)
                 return
         self.call(lambda d: d.set_servo(i == 1), log=f"SERVO {'ON' if i else 'OFF'}")
+
+    def refresh_target(self):
+        """Target +8 Hz, then back (the bench fix for a stale offset after a long lock)."""
+        self.call(lambda d: d.refresh_target(8.0, 3.0), lambda t: self.remember_state(),
+                  log="drift recalibrated (target +8 Hz, 3 s, back)")
 
     def set_target(self):
         v = self.e_target.value()
@@ -581,3 +589,13 @@ class OPLPage(Page):
                                                  f"score {best.score:.4g}")
             self.settings.set(f"ui.{self.ROLE}.tune.last_best", best.as_dict())
         self.reread()
+
+    def _draw_trend(self):
+        self.c_err.setData(*self.hist.series("err"))
+        self.c_out.setData(*self.hist.series("out"))
+        self.i_err.show_from(self.hist, "err")
+        W.fit_time(self.plot)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._draw_trend()

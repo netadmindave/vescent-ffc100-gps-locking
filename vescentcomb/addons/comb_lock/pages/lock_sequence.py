@@ -46,9 +46,22 @@ class LockSequencePage(Page):
         self.sub.setWordWrap(True)
         self.sub.setObjectName("lbl")
 
+        # two tabs: the sequence itself, and its settings (watchdog, parameters, step table, log)
+        from PySide6.QtWidgets import QTabWidget, QVBoxLayout as _VB, QWidget as _W
+        self.tabs = QTabWidget()
+        tab_seq, tab_set = _W(), _W()
+        sv, st = _VB(tab_seq), _VB(tab_set)
+        for lay in (sv, st):
+            lay.setContentsMargins(0, 10, 0, 0)
+            lay.setSpacing(14)
+        self.tabs.addTab(tab_seq, "Sequence")
+        self.tabs.addTab(tab_set, "Settings")
+        self.v.addWidget(self.tabs)
+        sv.addWidget(self._drift_panel(settings))
+        st.addWidget(self._wd_panel(settings))
         row = QHBoxLayout()
         row.setSpacing(14)
-        self.v.addLayout(row)
+        sv.addLayout(row)
         # steps --------------------------------------------------------------------------------------
         p = W.Panel("Steps")
         self.l_elapsed = W.label("", "lbl")
@@ -130,14 +143,15 @@ class LockSequencePage(Page):
         p.add(self.t_steps_tbl)
         p.add(W.label("Beat LOW (error > 0) → setpoint down · beat HIGH (error < 0) → setpoint up", "lbl", wrap=True))
         prm.addWidget(p)
-        right.addLayout(prm)
+        st.addLayout(prm)
 
         p = W.Panel("Sequence log", W.button("Save log…", slot=self.save_log))
         self.log = W.LogView()
-        self.log.setMinimumHeight(160)
+        self.log.setMinimumHeight(220)
         p.add(self.log)
-        right.addWidget(p)
-        self.v.addStretch(1)
+        st.addWidget(p)
+        sv.addStretch(1)
+        st.addStretch(1)
 
         self._load_table()
         self.bridge = _Bridge()
@@ -156,8 +170,96 @@ class LockSequencePage(Page):
         self.bridge.started.connect(self._on_started)
         self.bridge.wd_state.connect(self._on_wd_state)
         self.ck_wd.toggled.connect(self._wd_toggled)
-        if settings.get("ui.lock.watchdog", False):
-            self.ck_wd.setChecked(True)
+        # not restored at start-up: an already-locked comb you didn't lock yourself isn't watched until you run
+        # the lock sequence (which turns the watchdog on) or tick the box
+        self._manual_run = False
+        self._wd_top("off")
+
+    # ---- daily drift recalibration (OPL #1 target +8 Hz, 3 s, back) -----------------------------------
+    def _drift_panel(self, settings):
+        from PySide6.QtCore import QTime, QTimer
+        from PySide6.QtWidgets import QTimeEdit
+        self.pill_drift = W.Pill("—")
+        p = W.Panel("Drift recalibration · OPL #1 target +8 Hz, 3 s, back", self.pill_drift)
+        self.ck_drift = W.bind(settings, "ui.drift.daily", QCheckBox("Daily at"), True)
+        self.t_drift = QTimeEdit()
+        self.t_drift.setDisplayFormat("HH:mm")
+        hh, mm = (int(x) for x in (settings.get("ui.drift.time", "06:00") or "06:00").split(":"))
+        self.t_drift.setTime(QTime(hh, mm))
+        self.t_drift.timeChanged.connect(lambda t: (settings.set("ui.drift.time", t.toString("HH:mm")),
+                                                    self._drift_status()))
+        self.ck_drift.toggled.connect(lambda _on: self._drift_status())
+        self.b_drift = W.button("Recalibrate drift now", "primary", lambda: self.recalibrate_drift("manual"))
+        self.l_drift = W.label("", "lbl")
+        p.add(W.hbox(self.ck_drift, self.t_drift, self.b_drift, self.l_drift, None))
+        p.add(W.label("The OPL sets its target in 8 Hz steps, so up to 8 Hz of drift builds up before it registers. "
+                      "Re-programming the target (+8 Hz, wait 3 s, back) removes it; the lock stays on. Runs once "
+                      "a day while this app is open (within an hour after the set time).", "hint", wrap=True))
+        self._drift_busy = False
+        self._drift_retry_at = None
+        self.drift_timer = QTimer(self)
+        self.drift_timer.timeout.connect(self._drift_tick)
+        self.drift_timer.start(20_000)
+        self._drift_status()
+        return p
+
+    def _drift_status(self):
+        import datetime as dt
+        from ..drift_recal import next_run
+        last = self.settings.get("ui.drift.last")             # "YYYY-MM-DD HH:MM:SS"
+        if self.ck_drift.isChecked():
+            nxt = next_run(dt.datetime.now(), (last or "")[:10] or None, self.settings.get("ui.drift.time", "06:00"))
+            self.pill_drift.set(f"next {nxt:%a %H:%M}", "ok")
+        else:
+            self.pill_drift.set("daily off", "idle")
+        self.l_drift.setText(f"last: {last}" if last else "last: never")
+
+    def _drift_tick(self):
+        import datetime as dt
+        from ..drift_recal import due
+        if not self.ck_drift.isChecked() or self._drift_busy:
+            return
+        now = dt.datetime.now()
+        if self._drift_retry_at is not None:
+            if now < self._drift_retry_at:
+                return
+        else:
+            last = (self.settings.get("ui.drift.last") or "")[:10] or None
+            if not due(now, last, self.settings.get("ui.drift.time", "06:00")):
+                return
+        self.recalibrate_drift("daily")
+
+    def recalibrate_drift(self, why="manual"):
+        import datetime as dt
+        if not self.hub.has("opl1"):
+            self.hub.emit_log("DRIFT", f"{why} drift recalibration skipped: OPL #1 not connected")
+            if why == "daily":                               # don't keep retrying today
+                self.settings.set("ui.drift.last", dt.datetime.now().strftime("%Y-%m-%d") + " (skipped)")
+                self._drift_status()
+            return
+        if self.seq is not None and self.seq.thread_alive():
+            self._drift_retry_at = dt.datetime.now() + dt.timedelta(minutes=5)
+            self.hub.emit_log("DRIFT", "lock sequence running — drift recalibration retried in 5 min")
+            return
+        self._drift_busy, self._drift_retry_at = True, None
+        self.b_drift.setEnabled(False)
+        self.pill_drift.set("recalibrating…", "warn")
+        from ..drift_recal import recalibrate
+
+        def done(t):
+            self._drift_busy = False
+            self.b_drift.setEnabled(True)
+            stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            self.settings.set("ui.drift.last", stamp)
+            self.hub.emit_log("DRIFT", f"{why} drift recalibration: target {t:.6f} MHz → +8 Hz → back (3 s)")
+            self._drift_status()
+
+        def failed(e):
+            self._drift_busy = False
+            self.b_drift.setEnabled(True)
+            self.pill_drift.set("recalibration failed", "bad")
+            self.hub.emit_log("DRIFT", f"{why} drift recalibration failed: {e}")
+        self.hub.call("opl1", lambda d: recalibrate(d), done, on_error=failed)
 
     # ---- params --------------------------------------------------------------------------------------
     def _load_table(self):
@@ -220,7 +322,9 @@ class LockSequencePage(Page):
         return {r: self.hub.device(r) for r in ("ffc", "fpga", "opl1") if self.hub.has(r)}
 
     def _new_sequence(self, devs, params=None):
-        self.seq = LockSequence(devs, params or self.params(), self.settings.get("profiles.fpga", {}),
+        params = params or self.params()
+        params.fpga_config_path = self.settings.get("ui.fpga.config") or ""      # same XML as the FPGA page
+        self.seq = LockSequence(devs, params, self.settings.get("profiles.fpga", {}),
                                 on_step=self.bridge.step.emit, on_log=self.bridge.log.emit,
                                 on_sample=self.bridge.sample.emit, ask=self._ask_blocking)
         return self.seq
@@ -232,6 +336,7 @@ class LockSequencePage(Page):
             return
         if self.wd is not None:
             self.wd.hold.set()                     # a manual run: the watchdog waits
+        self._manual_run = not self.ck_dry.isChecked()
         self._new_sequence(devs)
         self._on_started()
         self.hub.emit_log("SEQ", "lock sequence started" + (" (dry run)" if self.ck_dry.isChecked() else ""))
@@ -265,29 +370,92 @@ class LockSequencePage(Page):
 
     # ---- watchdog -----------------------------------------------------------------------------------------
     def _wd_toggled(self, on):
-        self.settings.set("ui.lock.watchdog", bool(on))
-        if not on:
+        self._wd_sync()
+
+    def _wd_top(self, kind, msg=""):
+        """The watchdog box in the top bar, next to the lock-chain boxes."""
+        if self.main is not None and hasattr(self.main, "set_watchdog_box"):
+            self.main.set_watchdog_box(kind, msg)
+
+    def on_devices_changed(self):
+        sup = getattr(super(), "on_devices_changed", None)
+        if sup:
+            sup()
+        self._wd_sync()
+
+    def _wd_sync(self):
+        """Start / restart / pause the watchdog from the checkbox and what is connected. Runs when the box is
+        toggled and whenever instruments connect or disconnect (at start-up the box is restored before the
+        instruments connect: the watchdog starts as soon as FFC + OPL #1 are there)."""
+        if not hasattr(self, "pill_wd"):
+            return
+        devs = self._devices()
+        have = "ffc" in devs and "opl1" in devs
+        if not self.ck_wd.isChecked() or not have:
             if self.wd is not None:
                 self.wd.stop()
                 self.wd = None
-            self.pill_wd.set("watchdog off", "idle")
+                self.hub.emit_log("SEQ", "lock watchdog stopped" + ("" if have else " (FFC / OPL #1 disconnected)"))
+            self.pill_wd.set("watchdog off" if not self.ck_wd.isChecked() else
+                             "watchdog: waiting for FFC + OPL #1", "idle" if not self.ck_wd.isChecked() else "warn")
+            self._wd_top("off" if not self.ck_wd.isChecked() else "waiting")
             return
-        devs = self._devices()
-        if "ffc" not in devs or "opl1" not in devs:
-            self.pill_wd.set("watchdog: connect FFC + OPL #1", "warn")
+        if self.wd is not None and all(self.wd.d.get(k) is devs.get(k) for k in ("ffc", "opl1", "fpga")):
+            self._wd_apply()
             return
-        if self.wd is None:
-            self.wd = LockWatchdog(devs, self.params, self._run_for_watchdog,
-                                   on_log=self.bridge.log.emit, on_state=self.bridge.wd_state.emit)
-            if self.seq is not None and self.seq.thread_alive():
-                self.wd.hold.set()
-            self.wd.start()
-            self.hub.emit_log("SEQ", "lock watchdog on")
+        if self.wd is not None:                              # instruments reconnected: new device objects
+            self.wd.stop()
+        self.wd = LockWatchdog(devs, self.params, self._run_for_watchdog,
+                               on_log=self.bridge.log.emit, on_state=self.bridge.wd_state.emit)
+        self._wd_apply()
+        if self.seq is not None and self.seq.thread_alive():
+            self.wd.hold.set()
+        self.wd.start()
+        self._wd_top("watching")
+        self.hub.emit_log("SEQ", "lock watchdog on")
+
+    # ---- watchdog settings -------------------------------------------------------------------------------
+    def _wd_panel(self, settings):
+        k = "ui.wd"
+        p = W.Panel("Watchdog settings")
+        self.wd_period = W.bind(settings, f"{k}.period_s", W.dspin(5.0, 1.0, 600.0, 1, 1.0, "s"), 5.0)
+        self.wd_lost = W.bind(settings, f"{k}.lost_s", W.dspin(10.0, 0.0, 3600.0, 1, 5.0, "s"), 10.0)
+        self.wd_max = W.bind(settings, f"{k}.max_per_hour", W.ispin(6, 1, 60), 6)
+        self.wd_fceo = W.bind(settings, f"{k}.watch_fceo", QCheckBox("f_ceo lock (phase, DAC0)"), True)
+        self.wd_opl1 = W.bind(settings, f"{k}.watch_opl1", QCheckBox("OPL #1 servo"), True)
+        self.wd_slow = W.bind(settings, f"{k}.watch_slow", QCheckBox("FFC slow servo"), True)
+        self.wd_dac0 = W.bind(settings, f"{k}.dac0_immediate", QCheckBox("DAC0 off-centre: act at once"), True)
+        p.add(W.hbox(W.field("Check every", self.wd_period), W.field("Act when a problem lasts", self.wd_lost),
+                     W.field("At most, relocks per hour", self.wd_max), None))
+        p.add(W.hbox(W.label("Watch:", "lbl"), self.wd_fceo, self.wd_opl1, self.wd_slow, self.wd_dac0, None))
+        self.l_wd = W.label("", "lbl")
+        p.add(self.l_wd)
+        p.add(W.label("Thresholds (f_ceo phase limit, DAC0 range) are the lock parameters below. Changes apply "
+                      "immediately, also to a running watchdog. It holds off while you run the sequence yourself.",
+                      "hint", wrap=True))
+        for w_ in (self.wd_period, self.wd_lost, self.wd_max):
+            w_.valueChanged.connect(lambda *_: self._wd_apply())
+        for w_ in (self.wd_fceo, self.wd_opl1, self.wd_slow, self.wd_dac0):
+            w_.toggled.connect(lambda *_: self._wd_apply())
+        return p
+
+    def _wd_apply(self):
+        wd = self.wd
+        if wd is None:
+            return
+        wd.period_s, wd.lost_s, wd.max_per_hour = self.wd_period.value(), self.wd_lost.value(), self.wd_max.value()
+        wd.watch = dict(fceo=self.wd_fceo.isChecked(), opl1=self.wd_opl1.isChecked(), slow=self.wd_slow.isChecked())
+        wd.dac0_immediate = self.wd_dac0.isChecked()
 
     def _on_wd_state(self, st, msg):
         kind = {"ok": "ok", "watching": "idle", "warn": "warn", "relocking": "warn", "error": "bad"}.get(st, "idle")
         self.pill_wd.set(f"watchdog: {st}", kind)
         self.pill_wd.setToolTip(msg)
+        self._wd_top(st, msg)
+        if self.wd is not None and hasattr(self, "l_wd"):
+            import time as _t
+            n = len([x for x in self.wd.relocks if _t.time() - x < 3600])
+            self.l_wd.setText(f"{st}: {msg or '—'} · relocks this hour: {n}/{self.wd.max_per_hour}")
 
     def _ask_blocking(self, question, rows=None):
         ev = threading.Event()
@@ -365,6 +533,10 @@ class LockSequencePage(Page):
         self.settings.set("ui.lock.last_run", {"ok": ok, "steps": self.seq.n_steps if self.seq else 0})
         if self.wd is not None:
             self.wd.hold.clear()                   # watch again after a manual run
+        if ok and self._manual_run and not self.ck_wd.isChecked():
+            self.ck_wd.setChecked(True)            # you locked it: keep it locked
+            self.hub.emit_log("SEQ", "lock sequence finished: watchdog turned on")
+        self._manual_run = False
         if self.main:
             self.main.after_lock_sequence()
 

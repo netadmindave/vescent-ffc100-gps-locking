@@ -35,6 +35,7 @@ def main(argv=None) -> int:
     ap.add_argument("--settings", help="settings file (default: per-user app data folder)")
     ap.add_argument("--no-scan", action="store_true", help="don't open the device finder at startup")
     ap.add_argument("--data-dir", help="where recordings and scans are saved")
+    ap.add_argument("--quit-after", type=float, default=0, help=argparse.SUPPRESS)   # smoke tests of builds
     args = ap.parse_args(argv)
 
     from PySide6.QtCore import QTimer
@@ -53,7 +54,22 @@ def main(argv=None) -> int:
     elif not settings.get("ui.data_dir"):
         settings.set("ui.data_dir", str(default_data_dir()))
 
+    if sys.platform == "win32":                  # own taskbar entry and icon (not grouped under python.exe)
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CREOL.VescentComb.GPSLocking")
+        except Exception:
+            pass
     app = QApplication.instance() or QApplication(sys.argv)
+    from pathlib import Path
+    from PySide6.QtGui import QIcon
+    _icons = Path(__file__).resolve().parent / "icons"
+    _icon = QIcon()
+    for f in ("vescentcomb-64.png", "vescentcomb.png"):
+        if (_icons / f).exists():
+            _icon.addFile(str(_icons / f))
+    if not _icon.isNull():
+        app.setWindowIcon(_icon)                 # taskbar / dock, title bar and every window
     install_wheel_guard(app)
     app.setApplicationName("Vescent Comb Control")
     app.setStyle("Fusion")
@@ -72,6 +88,14 @@ def main(argv=None) -> int:
     win.show()
     if not args.no_scan:
         QTimer.singleShot(200, win.startup)
+    if "_PYI_SPLASH_IPC" in os.environ:          # one-file exe with a "Starting…" splash: close it now
+        try:
+            import pyi_splash
+            QTimer.singleShot(0, pyi_splash.close)
+        except Exception:
+            pass
+    if args.quit_after:
+        QTimer.singleShot(int(args.quit_after * 1000), app.quit)
     rc = app.exec()
     settings.flush()
     # Exit now: a worker thread still waiting on a slow GPIB/USB call (or VISA's own exit handlers)

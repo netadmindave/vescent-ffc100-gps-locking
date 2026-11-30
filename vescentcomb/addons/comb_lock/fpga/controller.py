@@ -581,11 +581,11 @@ class SliceFPGA:
 
     def frequency_noise(self, channel='ceo', n: int = 2 ** 15, decimate: int = 10):
         """Frequency-noise PSD of the in-loop beat (as the GUI's phase-noise plot): returns f, S_nu [Hz^2/Hz], S_phi [rad^2/Hz]."""
-        from scipy.signal import decimate as _dec, detrend, welch
+        from vescentcomb.sigproc import decimate as _dec, detrend, welch   # scipy-identical, no scipy
         ch = _ch(channel)
         inst, _ = self.capture(f'DDC{ch}', n)
         fs_new = self.sl.fs / decimate
-        x = detrend(_dec(inst, decimate, zero_phase=False) - np.mean(inst))
+        x = detrend(_dec(inst, decimate) - np.mean(inst))
         f, s = welch(x, fs_new, window='blackman', nperseg=2 ** int(np.floor(np.log2(len(x)))))
         with np.errstate(divide='ignore', invalid='ignore'):
             sphi = s / f ** 2

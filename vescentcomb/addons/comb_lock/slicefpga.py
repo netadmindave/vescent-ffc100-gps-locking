@@ -16,6 +16,7 @@ box, so a later change of one setting (say kp) keeps every other setting as the 
 from __future__ import annotations
 
 import math
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -26,6 +27,9 @@ from vescentcomb.core.base import Device, DeviceError, Identity, SafetyError
 
 DEFAULT_HOST = "192.168.0.150"
 LOOPS = ("ceo", "optical")
+DEFAULT_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fpga", "configs",
+                              "UCF_FFC-100_Parameters.xml")
+
 CH = {"ceo": 0, "optical": 1}
 LOOP_DAC = {"ceo": 0, "optical": 1}
 DDC_FILTERS = {0: "Wideband", 1: "Narrowband", 2: "Wideband FIR"}
@@ -106,6 +110,27 @@ class SliceFPGA(Device):
         self.impl.push_config(clock=clock)
         self._sync_config_from_box()
         return self.settings()
+
+    def unconfigured(self, loop: str = "ceo") -> str:
+        """Why this loop looks unconfigured ("" if it doesn't): after a power-up the box runs with zeros — DDC
+        reference 0 Hz and/or P, I, D gains all 0 — until a config is pushed."""
+        impl, sl = self.impl, self.impl.sl
+        ch = CH[loop]
+        with impl.io:
+            ref = sl.get_ddc0_ref_freq_from_RAM() if ch == 0 else sl.get_ddc1_ref_freq_from_RAM()
+            P, I, II, D, coef, lock = sl.pll[ch].get_pll_settings(sl)
+        why = []
+        if not ref:
+            why.append("reference 0 Hz")
+        if not (P or I or D):
+            why.append("gains P, I, D all 0")
+        return " and ".join(why)
+
+    def push_config_file(self, path: Optional[str] = None, clock=("external", 20e6)):
+        """Reload the XML from disk (attach copies the box's values — zeros on a blank box — into the in-memory
+        config) and push it. Rewrites every register and ramps the 100 V boost converter."""
+        self.load_config(path or DEFAULT_CONFIG)
+        return self.push_config(clock, confirm=True)
 
     def program_fpga(self, confirm: bool = False):
         """Reload the bitstream (volatile). Config must be pushed again afterwards."""
@@ -427,6 +452,16 @@ class SliceFPGA(Device):
         if len(z) > max_points:
             z = z[:: int(np.ceil(len(z) / max_points))]
         return z.real, z.imag, float(fc)
+
+    def filter_response(self, loop: str = "ceo", n: int = 2001):
+        """(frequencies Hz, response dB relative to the reference) of the DDC filter, from the firmware's model
+        — the curve the pass band is cut from."""
+        sl = self.impl.sl
+        ch = CH[loop]
+        fc = abs(sl.get_ddc0_ref_freq_from_RAM() if ch == 0 else sl.get_ddc1_ref_freq_from_RAM())
+        fa = np.linspace(0, self.fs / 2, n)
+        resp = np.asarray(sl.get_frontend_filter_response(fa, ch), dtype=float)
+        return fa, resp - resp[np.argmin(np.abs(fa - fc))]
 
     def filter_band(self, loop: str = "ceo", level_db: float = -3.0) -> Tuple[float, float, float]:
         """(low, centre, high) of the DDC pass band in Hz, from the firmware's filter model."""

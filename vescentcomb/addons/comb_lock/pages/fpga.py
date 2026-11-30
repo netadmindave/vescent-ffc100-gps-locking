@@ -106,9 +106,14 @@ class FPGAPage(Page):
         self.r_mmcm = W.Readout("MMCM")
         self.r_ext = W.Readout("Ext clk readout*")
         self.r_temp = W.Readout("Zynq temp")
-        p.add(W.hbox(self.r_fs, self.r_mmcm, self.r_ext, self.r_temp, None))
-        p.add(W.label("* measured against the undisciplined Zynq 200 MHz, so a ppm-level offset is expected.",
-                      "lbl", wrap=True))
+        clk = W.grid([self.r_fs, self.r_mmcm, self.r_ext, self.r_temp], 2)
+        clk.setHorizontalSpacing(36)
+        clk.setVerticalSpacing(14)
+        p.add(clk)
+        note = W.label("* measured against the undisciplined Zynq 200 MHz, so a ppm-level offset is expected.",
+                       "lbl", wrap=True)
+        note.setContentsMargins(0, 8, 0, 0)
+        p.add(note)
         g.addWidget(p, 0, 1)
 
         # optical ----------------------------------------------------------------------------------------
@@ -158,13 +163,20 @@ class FPGAPage(Page):
         # spectrum -------------------------------------------------------------------------------------------
         self.seg_adc = W.bind(settings, "ui.fpga.adc", W.Seg(["ADC 0 · f_ceo", "ADC 1 · f_opt"]), 0)
         p = W.Panel("Input spectrum with DDC pass band (−3 dB)", self.seg_adc)
-        self.ck_spec = W.bind(settings, "ui.fpga.spec_auto5", QCheckBox("Auto-refresh every 5 s"), True)
+        box_spec, self.ck_spec, self.c_spec_s = W.refresh_every(settings, "ui.fpga.spec_refresh", 5)
         self.c_avg = W.bind(settings, "ui.fpga.spec_avg", W.combo([("Avg 1", 1), ("Avg 4", 4), ("Avg 16", 16)], 4), 4)
         p.add_right(W.button("Refresh", slot=self.refresh_spectrum))
-        p.add_right(self.ck_spec)
+        p.add_right(box_spec)
         p.add_right(self.c_avg)
-        self.spec = W.plot(230, "Level (dBFS)", "Frequency (Hz)", title="fpga_adc_spectrum")
-        self.c_spec = self.spec.plot(pen=W.pen(T.PLOT1, 1.2))
+        self.spec = W.plot(260, "Level (dBFS)", "Frequency (Hz)", title="fpga_adc_spectrum")
+        W.legend(self.spec)
+        self.f_spec = W.Freshness(self.spec)
+        self.c_spec = self.spec.plot(pen=W.pen(T.PLOT1, 1.2), name="ADC spectrum")
+        # the DDC filter's own response (firmware model), drawn so its top sits on the peak at the reference
+        self.c_filt = self.spec.plot(pen=pg.mkPen(T.WARN if hasattr(T, "WARN") else "#FFC266", width=1.6,
+                                                  style=Qt.DashLine), name="DDC filter response")
+        self.spec.plot(pen=pg.mkPen(T.BAD), name="pass band (−3 dB)")      # legend entry for the band
+        self.spec.plot(pen=pg.mkPen("#FFFFFF", style=Qt.DashLine), name="reference")
         self.band = pg.LinearRegionItem(values=(17.9e6, 24.9e6), movable=False,
                                         brush=pg.mkBrush(90, 34, 40, 110), pen=pg.mkPen(T.BAD))
         self.ref_line = pg.InfiniteLine(21.4e6, pen=pg.mkPen("#FFFFFF", style=Qt.DashLine))
@@ -179,10 +191,11 @@ class FPGAPage(Page):
         # IQ ----------------------------------------------------------------------------------------------------
         self.seg_iq = W.bind(settings, "ui.fpga.iq_loop", W.Seg(["f_ceo", "optical"]), 0)
         p = W.Panel("Baseband IQ (input mixed down by the DDC reference)", self.seg_iq)
-        self.ck_iq = W.bind(settings, "ui.fpga.iq_auto5", QCheckBox("Auto-refresh every 5 s"), True)
+        box_iq, self.ck_iq, self.c_iq_s = W.refresh_every(settings, "ui.fpga.iq_refresh", 5)
         p.add_right(W.button("Refresh", slot=self.refresh_iq))
-        p.add_right(self.ck_iq)
+        p.add_right(box_iq)
         self.iq = W.plot(300, "Q (FS)", "I (FS)", title="fpga_iq")
+        self.f_iq = W.Freshness(self.iq)
         self.iq.setAspectLocked(True)
         self.c_iq = self.iq.plot(pen=None, symbol="o", symbolSize=2, symbolPen=None,
                                  symbolBrush=pg.mkBrush(T.PLOT1))
@@ -197,6 +210,7 @@ class FPGAPage(Page):
         p = W.Panel("In-loop phase noise S_φ (from DDC instantaneous frequency)", self.seg_pn)
         p.add_right(W.button("Measure", slot=self.measure_pn))
         self.pn = W.plot(200, "rad²/Hz", "Hz")
+        self.f_pn = W.Freshness(self.pn)
         self.pn.setLogMode(x=True, y=True)
         self.c_pn = self.pn.plot(pen=W.pen(T.PLOT2, 1.2))
         p.add(self.pn)
@@ -206,7 +220,8 @@ class FPGAPage(Page):
 
         # counter trend ---------------------------------------------------------------------------------------
         p = W.Panel("f_ceo counter error (Hz)")
-        self.ctr_plot = W.plot(150)
+        self.ctr_plot = W.time_plot(W.plot(150, "Hz", "minutes"))
+        self.i_ctr = W.Inset(self.ctr_plot, "{:+.3f}", "Hz")
         self.c_ctr = self.ctr_plot.plot(pen=W.pen(T.PLOT1))
         self.hist = W.History()
         p.add(self.ctr_plot)
@@ -215,7 +230,8 @@ class FPGAPage(Page):
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
-        self.timer.start(5000)
+        self.timer.start(1000)                    # ticks every second; each panel refreshes at its own interval
+        self._last = {"spec": 0.0, "iq": 0.0}
         self.settings_box = {}
 
     # ---- config files --------------------------------------------------------------------------------
@@ -449,6 +465,7 @@ class FPGAPage(Page):
             f, sphi, ph = r
             m = (f > 0) & (sphi > 0) & np.isfinite(sphi)
             self.c_pn.setData(f[m], sphi[m])
+            self.f_pn.mark()
             self.l_pn.setText(f"{loop}: integrated {('—' if ph is None else f'{ph:.3f} rad')} "
                               f"from {f[m][0]/1e3:.1f} kHz to 5 MHz · {m.sum()} bins")
         self.call(work, done)
@@ -470,8 +487,10 @@ class FPGAPage(Page):
         if isinstance(err, (int, float)):
             self.r_ctr.set(err, "{:+.3f}")
             self.hist.add(ctr=err)
-            t, y = self.hist.series("ctr")
-            self.c_ctr.setData(t, y)
+            if self.isVisible():
+                self.c_ctr.setData(*self.hist.series("ctr"))
+                self.i_ctr.show_from(self.hist, "ctr")
+                W.fit_time(self.ctr_plot)
         oerr = d.get("opt_err_hz")
         self.r_oerr.set(oerr, "{:+.1f}" if isinstance(oerr, (int, float)) and abs(oerr) < 1e4 else "{:+.3e}")
         self.r_omode.set(d.get("optical_mode"))
@@ -491,10 +510,26 @@ class FPGAPage(Page):
     def _tick(self):
         if not (self.connected and self.isVisible()):
             return
-        if self.ck_spec.isChecked():
+        import time as _t
+        now = _t.time()
+        # at the chosen rate when auto-refresh is on, and at least every 10 minutes whatever the setting
+        if now - self._last["spec"] >= ((self.c_spec_s.currentData() or 5) if self.ck_spec.isChecked() else 600):
+            self._last["spec"] = now
             self.refresh_spectrum()
-        if self.ck_iq.isChecked():
+        if now - self._last["iq"] >= ((self.c_iq_s.currentData() or 5) if self.ck_iq.isChecked() else 600):
+            self._last["iq"] = now
             self.refresh_iq()
+
+    def showEvent(self, ev):
+        """Opening this page refreshes the spectrum and IQ plots once."""
+        super().showEvent(ev)
+        self.c_ctr.setData(*self.hist.series("ctr"))
+        W.fit_time(self.ctr_plot)
+        if getattr(self, "connected", False):
+            import time as _t
+            self._last = {"spec": _t.time(), "iq": _t.time()}
+            QTimer.singleShot(0, self.refresh_spectrum)
+            QTimer.singleShot(50, self.refresh_iq)
 
     def refresh_iq(self):
         if not self.connected:
@@ -504,6 +539,7 @@ class FPGAPage(Page):
         def done(r):
             i, q, fc = r
             self.c_iq.setData(i, q)
+            self.f_iq.mark()
             from vescentcomb.core.units import eng
             rad = np.hypot(i, q)
             self.l_iq.setText(f"{loop} · reference {eng(fc, 'Hz', 6)} · |IQ| mean {np.mean(rad):.3f} FS, "
@@ -519,12 +555,16 @@ class FPGAPage(Page):
 
         def work(d):
             f, p = d.spectrum(adc, 16384, avg)
-            return f, p, d.filter_band(loop), d.fs
+            return f, p, d.filter_band(loop), d.fs, d.filter_response(loop)
 
         def done(r):
-            f, p, (lo, fc, hi), fs = r
+            f, p, (lo, fc, hi), fs, (fa, resp) = r
             from vescentcomb.core.units import eng
             self.c_spec.setData(f, p)
+            self.f_spec.mark()
+            top = float(np.max(p[(f >= lo) & (f <= hi)])) if np.any((f >= lo) & (f <= hi)) else float(np.max(p))
+            floor = float(np.percentile(p, 5)) - 10
+            self.c_filt.setData(fa, np.maximum(resp + top, floor))
             self.band.setRegion((lo, hi))
             self.ref_line.setValue(fc)
             i = int(np.argmax(p[5:])) + 5

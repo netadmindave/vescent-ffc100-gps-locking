@@ -1,7 +1,7 @@
 """Overview: panels contributed by the add-ons, the bench-instrument table and the event log."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout
 
 from ...addonkit import REGISTRY
 from .. import theme as T
@@ -46,8 +46,7 @@ class OverviewPage(Page):
 
         if REGISTRY.references:
             from ..reference_panel import ReferencePanel
-            self.ref_panel = ReferencePanel(hub, settings, main)
-            self.v.addWidget(self.ref_panel)
+            self.ref_panel = ReferencePanel(hub, settings, main)      # placed beside the event log below
 
         self.bench = [r for r, s in sorted(REGISTRY.roles.items(), key=lambda x: x[1].order) if s.bench_row]
         self.row_of = {r: i for i, r in enumerate(self.bench)}
@@ -65,9 +64,16 @@ class OverviewPage(Page):
 
         p = W.Panel("Event log")
         self.log = W.LogView()
-        self.log.setMinimumHeight(200)
+        self.log.setMinimumHeight(170)
         p.add(self.log)
-        self.v.addWidget(p)
+        if getattr(self, "ref_panel", None) is not None:          # 10 MHz panel and log side by side, half each
+            row = QHBoxLayout()
+            row.setSpacing(14)
+            row.addWidget(self.ref_panel, 1)
+            row.addWidget(p, 1)
+            self.v.addLayout(row)
+        else:
+            self.v.addWidget(p)
         hub.log.connect(self.log.add)
         self.v.addStretch(1)
         self.on_devices_changed()

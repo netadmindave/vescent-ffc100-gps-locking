@@ -11,3 +11,6 @@ settings.json
 comb_status.json
 Lab Tools data/
 .ipynb_checkpoints/
+.build-venv/
+.build-conda/
+dist-folder/

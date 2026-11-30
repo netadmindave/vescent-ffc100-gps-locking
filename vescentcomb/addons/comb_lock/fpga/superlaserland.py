@@ -14,7 +14,7 @@ import weakref
 import logging
 
 import numpy as np
-from scipy.signal import lfilter
+from vescentcomb.sigproc import fir_filter      # == scipy.signal.lfilter(b, 1, x); no scipy needed
 
 from .pll_modules import PLL0_module, PLL1_module, PLL2_module
 from . import rp_pll as RP_PLL
@@ -1557,7 +1557,7 @@ class SuperLaserLand_JD_RP:
 			lpf = np.array([4533, 11833, 14589, 7610, -2628, -5400, -350, 3293, 1086, -1867, -1080, 956, 800, -462, -650, 338])/(2.**15-1)
 			lpf = np.convolve(np.ones(2, dtype=float)/2., lpf)
 #            print(lpf)
-		complex_baseband = lfilter(lpf, 1, complex_baseband)[N_filter:]
+		complex_baseband = fir_filter(lpf, complex_baseband)[N_filter:]
 		return complex_baseband
 		
 

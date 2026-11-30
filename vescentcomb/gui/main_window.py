@@ -204,6 +204,12 @@ class MainWindow(QMainWindow):
             p = ChainPill(spec.caption)
             self.chain[spec.key] = p
             h.addWidget(p)
+        h.addSpacing(18)
+        self.wd_box = ChainPill("Watchdog")             # enabled or not, next to the lock-chain boxes
+        self.wd_box.set("OFF", "idle")
+        h.addWidget(self.wd_box)
+        if getattr(self, "_wd_pending", None):
+            QTimer.singleShot(0, lambda: self.set_watchdog_box(*self._wd_pending))
         h.addStretch(1)
         self.b_rec = QPushButton("● REC")
         self.b_rec.setCheckable(True)
@@ -526,6 +532,18 @@ class MainWindow(QMainWindow):
         self.simulated = True
         self.setWindowTitle(self.windowTitle() + "  [SIMULATED]")
         self.open_finder()
+
+    def set_watchdog_box(self, state: str, msg: str = ""):
+        """Watchdog box in the top bar: OFF / waiting / ON (watching, ok) / relocking / problem."""
+        if not hasattr(self, "wd_box"):                 # pages can be built before the top bar
+            self._wd_pending = (state, msg)
+            return
+        text, kind = {"off": ("OFF", "idle"), "waiting": ("ON · waiting for FFC + OPL #1", "warn"),
+                      "watching": ("ON", "ok"), "ok": ("ON · locked", "ok"), "warn": ("ON · problem seen", "warn"),
+                      "relocking": ("ON · relocking", "warn"), "error": ("ON · stopped relocking", "bad")}.get(
+            state, (f"ON · {state}", "warn"))
+        self.wd_box.set(text, kind)
+        self.wd_box.setToolTip(msg)
 
     # ---- polls → lock chain -----------------------------------------------------------------------------
     def _on_poll(self, role, d):

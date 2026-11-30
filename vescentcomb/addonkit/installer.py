@@ -21,6 +21,8 @@ _NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 def is_satisfied(req: str) -> bool:
     """True when the distribution is installed (and the version matches, when packaging is available)."""
+    if getattr(sys, "frozen", False):
+        return True                                    # portable executable: everything is bundled inside
     if _Req is not None:
         try:
             r = _Req(req)
@@ -56,6 +58,8 @@ def pip_install(reqs: List[str], log: Optional[Callable[[str], None]] = None,
     """Install with the same Python that runs vescentcomb. Returns (ok, combined output)."""
     if not reqs:
         return True, ""
+    if getattr(sys, "frozen", False):                  # sys.executable is the app itself: never run "pip" on it
+        return False, "the portable executable can't install packages (everything it needs is built in)"
     say = log or (lambda m: None)
     say("pip install " + " ".join(reqs))
     try:

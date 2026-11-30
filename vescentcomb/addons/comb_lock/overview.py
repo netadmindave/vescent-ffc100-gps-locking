@@ -1,6 +1,7 @@
 """Comb-lock cards and trends for the Overview page."""
 from __future__ import annotations
 
+import numpy as np
 import pyqtgraph as pg
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
@@ -54,43 +55,87 @@ class OPL1Card(RoleCard):
 
 
 class CombTrends(OverviewPanel):
-    """f_rep beat error with the lock window, and cavity temperature against setpoint."""
+    """f_rep beat error with the lock window, cavity temperature against setpoint, and the PZT output."""
 
     def __init__(self, hub, settings, main=None):
         super().__init__(hub, settings, main, "Comb lock trends")
         row = QHBoxLayout()
         row.setSpacing(14)
-        left = QWidget(); lv = W.vbox(margins=(0, 0, 0, 0)); left.setLayout(lv)
-        lv.addWidget(W.label("f_rep beat error vs GPS (Hz) · window shaded", "lbl"))
-        self.p_beat = W.plot(190, "Hz", "minutes")
-        self.p_beat.setMaximumHeight(230)
+
+        def column(title, plot):
+            box = QWidget(); lv = W.vbox(margins=(0, 0, 0, 0)); box.setLayout(lv)
+            lv.addWidget(W.label(title, "lbl"))
+            plot.setMaximumHeight(240)
+            lv.addWidget(plot)
+            row.addWidget(box)
+
+        self.p_beat = W.time_plot(W.plot(200, "Hz", "minutes"), 60, (-30, 30))     # ±30 Hz, last hour
+        W.legend(self.p_beat)
+        self.i_beat = W.Inset(self.p_beat, "{:+.1f}", "Hz")
         self.win = pg.LinearRegionItem(values=(-8, 8), orientation="horizontal", movable=False,
                                        brush=pg.mkBrush(24, 57, 46, 140), pen=pg.mkPen(T.OK))
         self.p_beat.addItem(self.win, ignoreBounds=True)
-        self.c_beat = self.p_beat.plot(pen=W.pen(T.PLOT1))
-        lv.addWidget(self.p_beat)
-        right = QWidget(); rv = W.vbox(margins=(0, 0, 0, 0)); right.setLayout(rv)
-        rv.addWidget(W.label("Cavity temperature (°C) · setpoint dashed", "lbl"))
-        self.p_cav = W.plot(190, "°C", "minutes")
-        self.p_cav.setMaximumHeight(230)
-        self.c_cav = self.p_cav.plot(pen=W.pen(T.PLOT2))
-        self.c_set = self.p_cav.plot(pen=W.pen(T.MUTED, 1, True))
-        rv.addWidget(self.p_cav)
-        row.addWidget(left)
-        row.addWidget(right)
+        self.c_beat = self.p_beat.plot(pen=W.pen(T.PLOT1), name="beat error (OPL #1)")
+        self.p_beat.plot(pen=pg.mkPen(T.OK), name="lock window ±")         # legend entry for the band
+        column("f_rep beat error vs GPS (Hz)", self.p_beat)
+
+        self.p_cav = W.time_plot(W.plot(200, "°C", "minutes"))
+        W.legend(self.p_cav)
+        self.i_cav = W.Inset(self.p_cav, "{:.4f}", "°C")
+        self.c_cav = self.p_cav.plot(pen=W.pen(T.PLOT2, 1.6), name="cavity temperature")
+        self.c_set = self.p_cav.plot(pen=W.pen(T.MUTED, 1.2, True), name="setpoint")
+        column("Cavity temperature (°C)", self.p_cav)
+
+        self.p_pzt = W.time_plot(W.plot(200, "V", "minutes"))
+        W.legend(self.p_pzt)
+        self.i_pzt = W.Inset(self.p_pzt, "{:.3f}", "V")
+        self.c_pzt = self.p_pzt.plot(pen=W.pen(T.PLOT3 if hasattr(T, "PLOT3") else T.PLOT1, 1.6), name="PZT output")
+        column("FFC-100 PZT output (V)", self.p_pzt)
         self.add(row)
-        self.hist = W.History()
+        # one history per instrument: they poll at different moments, and a shared one would leave every other
+        # point empty (the beat-error line then had no two neighbours to draw between)
+        self.h_ffc, self.h_opl = W.History(), W.History()
+        from .counter_offset import CounterOffsetLearner
+        self.learner = CounterOffsetLearner(settings)
+
+    @staticmethod
+    def _xy(hist, key):
+        t, y = hist.series(key)
+        ok = np.isfinite(y)
+        return t[ok], y[ok]
+
+    def _draw_ffc(self):
+        self.c_cav.setData(*self._xy(self.h_ffc, "cav"))
+        self.c_set.setData(*self._xy(self.h_ffc, "set"))
+        self.c_pzt.setData(*self._xy(self.h_ffc, "pzt"))
+        self.i_cav.show_from(self.h_ffc, "cav")
+        self.i_pzt.show_from(self.h_ffc, "pzt")
+        W.fit_time(self.p_cav)
+        W.fit_time(self.p_pzt)
+
+    def _draw_opl(self):
+        self.c_beat.setData(*self._xy(self.h_opl, "err"))
+        off = self.learner.offset_hz
+        note = (f"counter offset {off:+.2f} Hz (learned while locked)" if off is not None else
+                f"counter offset {self.settings.get('ui.lock.counter_offset_hz', 31.0):+.1f} Hz (not learned yet)")
+        self.i_beat.show_from(self.h_opl, "err", note)
+        W.fit_time(self.p_beat)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._draw_ffc()
+        self._draw_opl()
 
     def on_poll(self, role, d):
+        # data is always recorded; plots are only redrawn while on screen (saves most of the drawing work)
         if role == "ffc":
-            self.hist.add(cav=d.get("cav_temp"), set=d.get("cav_setpoint"))
-            t, y = self.hist.series("cav"); self.c_cav.setData(t, y)
-            t, y = self.hist.series("set"); self.c_set.setData(t, y)
+            self.h_ffc.add(cav=d.get("cav_temp"), set=d.get("cav_setpoint"), pzt=d.get("pzt_output"))
+            if self.isVisible():
+                self._draw_ffc()
         elif role == "opl1":
-            b, t = d.get("beatnote"), d.get("target_beatnote")
-            off = self.settings.get("ui.lock.counter_offset_hz", 31.0)
-            err = (t - off / 1e6 - b) * 1e6 if isinstance(b, float) and isinstance(t, float) and b > 1 else None
-            self.hist.add(err=err)
-            tt, y = self.hist.series("err"); self.c_beat.setData(tt, y)
+            self.learner.update(d)                       # learns the counter offset while OPL #1 is locked
+            self.h_opl.add(err=self.learner.error_hz(d))
+            if self.isVisible():
+                self._draw_opl()
             w = self.settings.get("ui.lock.window_hz", 8.0)
             self.win.setRegion((-w, w))

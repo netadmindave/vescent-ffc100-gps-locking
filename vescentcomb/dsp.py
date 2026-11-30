@@ -49,7 +49,7 @@ def _A(F, r, kc, deriv=False):
 
 def quicklook(v: np.ndarray, dt: float, expected_hz: float, search_hz: float = 1e6):
     """Sub-bin frequency estimate. Returns (f_hz, sigma_f_hz, snr_db)."""
-    from scipy.optimize import brentq
+    from vescentcomb.sigproc import brentq
     N = len(v)
     df = 1.0 / (N * dt)
     F = np.fft.rfft(v - v.mean())

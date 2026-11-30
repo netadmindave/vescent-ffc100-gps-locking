@@ -109,6 +109,22 @@ class SliceOPL(Device):
 
     def get_target_beatnote(self): return self.query_float("BNTGT?")
 
+    def refresh_target(self, nudge_hz: float = 8.0, wait_s: float = 3.0) -> float:
+        """Re-program the target: target + nudge, wait, target again, wait, then check the read-back.
+        Bench fix (OPL #1, after a week locked): the lock had drifted several MHz and relocking didn't help, but
+        changing 100 MHz → 100.000008 MHz → 100 MHz did. Returns the target (MHz)."""
+        t = self.get_target_beatnote()
+        if not isinstance(t, float):
+            raise SafetyError("target unreadable (BNTGT?)")
+        self.set_target_beatnote(t + nudge_hz / 1e6)
+        time.sleep(wait_s)
+        self.set_target_beatnote(t)
+        time.sleep(wait_s)
+        rb = self.get_target_beatnote()
+        if not isinstance(rb, float) or abs(rb - t) > 1e-6:
+            raise SafetyError(f"target refresh: asked {t:.6f} MHz back, OPL reports {rb}")
+        return t
+
     def set_target_beatnote(self, mhz):
         mhz = float(mhz)
         if not (10.0 <= mhz <= 20000.0):

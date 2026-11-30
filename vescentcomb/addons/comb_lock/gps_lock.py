@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 STEP_IDS = ("pre", "fpga_attach", "fpga_diff", "fceo", "opl1_off", "walk", "confirm",
             "opl1_on", "slow_servo")
 STEP_TITLES = {
-    "pre": "Before start: comb mode-locked, GPS reference present",
+    "pre": "Before start: laser on, comb mode-locked, GPS reference present",
     "fpga_attach": "Attach SLICE-FPGA-II (read only)",
     "fpga_diff": "Fix settings that differ from profile",
     "fceo": "Lock f_ceo",
@@ -53,6 +53,11 @@ class LockParams:
     pzt_min_v: float = 2.0
     pzt_max_v: float = 58.0
     relock_tries: int = 3              # lock-check failures: pause, relock, try again this many times
+    refresh_target: bool = True        # before every OPL #1 lock: target +nudge and back (fixes a stale offset)
+    fpga_config_path: str = ""         # XML pushed when the f_ceo loop reads zeros (FPGA page choice; "" = UCF default)
+    pzt_mode_lock: int = 2             # FFC PZT off before a lock → set to this (2 = full range ×10, 1 = ×1)
+    refresh_nudge_hz: float = 8.0      # bench fix: 100 MHz → 100.000008 MHz → 100 MHz
+    refresh_wait_s: float = 3.0
     relock_wait_s: float = 10.0
     ask_before_fpga_write: bool = True
     dry_run: bool = False
@@ -216,6 +221,13 @@ class LockSequence:
 
         # 0. preconditions --------------------------------------------------------------
         self._set("pre", "run")
+        state = ffc.get_state()                          # 0 OFF · 1 STANDBY · 2 LASER ON
+        name = ffc.STATE.get(state, f"unknown ({state})")
+        self._log(f"FFC-100 laser: {name}")
+        if state != 2:
+            self._set("pre", "fail", f"FFC-100 laser is {name} — turn it on (FFC-100 page or front panel: "
+                                     "STANDBY, then LASER ON), then start again")
+            return False
         if not ffc.mode_locked():
             self._set("pre", "fail", "FFC-100 is not mode-locked")
             return False
@@ -223,7 +235,23 @@ class LockSequence:
         if not isinstance(ref, float) or abs(ref - 10.0) > 0.01:
             self._set("pre", "fail", f"OPL #1 reference reads {ref} MHz (expected 10 MHz GPS)")
             return False
-        self._set("pre", "done", "FFC-100 mode-locked ✓ · GPS 10 MHz present ✓")
+        pzt_note = ""
+        code, name = ffc.pzt_mode()
+        if code == 0:                                    # PZT off: OPL #1 can't steer the cavity
+            want = self.p.pzt_mode_lock if self.p.pzt_mode_lock in (1, 2) else 1
+            if dry:
+                pzt_note = f" · PZT off (would set {ffc.PZT_MODE[want]})"
+            else:
+                ffc.set_pzt_mode(want)
+                code, name = ffc.pzt_mode()
+                if code != want:
+                    self._set("pre", "fail", f"FFC-100 PZT is off and didn't switch to {ffc.PZT_MODE[want]}")
+                    return False
+                pzt_note = f" · PZT off → {name}"
+                self._log(f"FFC-100 PZT was off: set to {name}")
+        else:
+            pzt_note = f" · PZT {name}"
+        self._set("pre", "done", "laser ON ✓ · FFC-100 mode-locked ✓ · GPS 10 MHz present ✓" + pzt_note)
         self._log(f"start · MODELOK ON · ref {ref:.6f} MHz" + (" · DRY RUN" if dry else ""))
 
         # 1-3. FPGA ------------------------------------------------------------------------
@@ -235,8 +263,33 @@ class LockSequence:
             self._checkpoint()
             self._set("fpga_attach", "run")
             fpga.attach()
-            self._set("fpga_attach", "done", "read what the box is running · no writes")
-            self._log("FPGA attached (read only)")
+            why = fpga.unconfigured("ceo")
+            if not why:
+                self._set("fpga_attach", "done", "read what the box is running · no writes")
+                self._log("FPGA attached (read only)")
+            else:
+                import os as _os
+                name = _os.path.basename(self.p.fpga_config_path or "UCF_FFC-100_Parameters.xml")
+                self._log(f"FPGA f_ceo loop reads zeros ({why}): no configuration since power-up")
+                if dry:
+                    self._set("fpga_attach", "skip", f"f_ceo loop reads zeros ({why}) · dry run: would push {name}")
+                else:
+                    ok = (not self.p.ask_before_fpga_write) or self.ask(
+                        f"The SLICE-FPGA's f_ceo loop reads zeros ({why}): it has no configuration since "
+                        f"power-up. Push {name} now? This rewrites every register and ramps the 100 V boost "
+                        "converter.", [])
+                    if not ok:
+                        self._set("fpga_attach", "fail", f"f_ceo loop reads zeros ({why}) · config push declined")
+                        return False
+                    self._log(f"pushing {name} (external 20 MHz clock)…")
+                    fpga.push_config_file(self.p.fpga_config_path or None)
+                    fpga.attach()
+                    why2 = fpga.unconfigured("ceo")
+                    if why2:
+                        self._set("fpga_attach", "fail", f"pushed {name} but the f_ceo loop still reads zeros ({why2})")
+                        return False
+                    self._set("fpga_attach", "done", f"box had no configuration ({why}) → pushed {name}")
+                    self._log(f"FPGA configured from {name}")
 
             self._set("fpga_diff", "run")
             if not self.fpga_profile:
@@ -301,7 +354,12 @@ class LockSequence:
             self._want["opl1"] = True
             self._check("OPL #1 check")
             return self._slow_servo(ffc, dry)
-        self._set("opl1_off", "done", "SERVO? → Off")
+        note = ""
+        if self.p.refresh_target and not dry:
+            t = opl1.refresh_target(self.p.refresh_nudge_hz, self.p.refresh_wait_s)
+            note = f" · target refreshed ({t:.6f} MHz +{self.p.refresh_nudge_hz:g} Hz and back)"
+            self._log(f"OPL #1 target refreshed: {t:.6f} → {t + self.p.refresh_nudge_hz / 1e6:.6f} → {t:.6f} MHz")
+        self._set("opl1_off", "done", "SERVO? → Off" + note)
         self._check("OPL #1 check")
 
         # 5-6. cavity walk ---------------------------------------------------------------------
@@ -509,11 +567,15 @@ class LockWatchdog:
 
     def __init__(self, devices: Dict[str, Any], params: Callable[[], LockParams],
                  run_sequence: Callable[[], bool], on_log=None, on_state=None,
-                 period_s: float = 5.0, lost_s: float = 10.0, max_per_hour: int = 6):
+                 period_s: float = 5.0, lost_s: float = 10.0, max_per_hour: int = 6,
+                 watch: Optional[Dict[str, bool]] = None, dac0_immediate: bool = True):
         self.d, self.params, self.run_sequence = devices, params, run_sequence
         self.on_log = on_log or (lambda m: None)
         self.on_state = on_state or (lambda s, msg: None)
         self.period_s, self.lost_s, self.max_per_hour = period_s, lost_s, max_per_hour
+        # what to watch (changeable while running): f_ceo (needs the FPGA), OPL #1 servo, FFC slow servo
+        self.watch = dict(fceo=True, opl1=True, slow=True, **(watch or {}))
+        self.dac0_immediate = dac0_immediate
         self.relocks: List[float] = []
         self._stop = threading.Event()
         self.hold = threading.Event()          # set while something else (a manual sequence) is running
@@ -535,7 +597,9 @@ class LockWatchdog:
         self.on_log(f"{time.strftime('%H:%M:%S')}  watchdog: {m}")
 
     def _want(self) -> Dict[str, bool]:
-        return {"fceo": self.d.get("fpga") is not None, "opl1": True, "slow": True}
+        w = self.watch
+        return {"fceo": bool(w.get("fceo")) and self.d.get("fpga") is not None, "opl1": bool(w.get("opl1")),
+                "slow": bool(w.get("slow"))}
 
     def _loop(self):
         bad_since = None
@@ -556,7 +620,7 @@ class LockWatchdog:
                 continue
             msg = "; ".join(m for _, m in probs)
             bad_since = bad_since or time.time()
-            dac0 = any(k == "dac0" for k, _ in probs)
+            dac0 = self.dac0_immediate and any(k == "dac0" for k, _ in probs)
             if not dac0 and time.time() - bad_since < self.lost_s:
                 self.on_state("warn", msg)
                 continue

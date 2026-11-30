@@ -32,6 +32,46 @@ DAC0 within 15 % of its range from 0 V; OPL #1 servo; slow servo). On a fault th
 **Watchdog** (checkbox): every 5 s; acts on a problem lasting 10 s (DAC0 at once); at most 6 relocks per hour;
 holds off while you run the sequence.
 
+## Lock sequence: blank FPGA and PZT
+
+* **FPGA after a power-up:** if the f_ceo loop reads zeros (DDC reference 0 Hz, or P/I/D gains all 0), the box has
+  no configuration. The sequence reloads the XML chosen on the FPGA page (default `UCF_FFC-100_Parameters.xml`)
+  from disk, pushes it (external 20 MHz clock), re-attaches and checks again. With "Ask before writing any FPGA
+  setting" ticked it asks first; a dry run only reports it.
+* **FFC-100 PZT:** if the PZT is off at the start, it is set to full range ×1 (lock parameter `pzt_mode_lock`: 2 =
+  ×10) and read back; a PZT already at ×1 or ×10 is left as it is.
+
+## Beat error display and the counter offset
+
+OPL #1's counter reads the beat with an offset of its own. While OPL #1 is locked the beat *is* the target, so
+the app learns that offset (median over up to 10 min of continuous lock, after the first minute; railed readings
+don't count) and the beat-error plots and readouts show the beat relative to it: 0 Hz while locked. Until an offset
+has been learned they use the configured counter offset (31 Hz). The lock sequence always uses the configured
+offset (lock parameters); the learned one is for display only. The plot's inset shows which is in use.
+
+Plot insets show min / max over the last hour and over the last 24 h or the session, whichever is shorter.
+
+## Drift recalibration (Comb lock page)
+
+The OPL sets its target in 8 Hz steps, so up to 8 Hz of drift builds up before it registers. **Recalibrate drift
+now** re-programs OPL #1's target: +8 Hz, wait 3 s, back to the target (the lock stays on). With **Daily at 06:00**
+ticked it does the same once a day while the app runs (within an hour after the set time; if a lock sequence is
+running it retries every 5 minutes). The last run is shown beside the button and in the log. The OPL #1 page has
+the same action ("Recalibrate drift (+8 Hz, 3 s, back)"), and every lock / relock does it too.
+
+## Watchdog settings (Comb lock page)
+
+Check every (s), act when a problem lasts (s), at most N relocks per hour, and what to watch: f_ceo lock (phase,
+DAC0), OPL #1 servo, FFC slow servo, and whether an off-centre DAC0 acts at once. Changes apply immediately, also
+to a running watchdog; the line under them shows its state and the relocks this hour. The watchdog starts as soon
+as the FFC-100 and OPL #1 are connected and pauses while they're disconnected. It is **not** switched on at
+start-up (a comb that is already locked but that you didn't lock isn't watched): it turns on when your own lock
+sequence finishes successfully, or when you tick it. The **Watchdog** box in the top bar shows whether it is on.
+
+The lock page has two tabs: **Sequence** (drift recalibration, steps, walk plot) and **Settings** (watchdog
+settings, parameters, step size table, sequence log). The first step checks the FFC-100 laser: OFF or STANDBY stops
+the sequence with a message to switch it on.
+
 ## FFC-100 page
 
 Laser state, mode lock, temperatures, PZT mode **Off / ×1 / ×10** (`PZTMOMD 0/1/2`, read back beside the buttons),

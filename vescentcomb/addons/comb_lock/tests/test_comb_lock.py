@@ -106,3 +106,89 @@ def test_dac0_off_center_recenters_and_relocks(bench):
     assert not f.is_locked("ceo") and not bench.opl1.servo_on()
     assert abs(f.dac_position(0)["v"]) < 0.05
     assert seq2.run() and f.is_locked("ceo") and bench.opl1.servo_on()
+
+
+def test_blank_fpga_gets_the_config_pushed(bench, monkeypatch):
+    """After a power-up the f_ceo loop reads zeros: the sequence pushes the XML (from disk) and carries on."""
+    from vescentcomb_addons.comb_lock import LockSequence
+    fpga = bench.devices["fpga"]
+    states = iter(["reference 0 Hz and gains P, I, D all 0", ""])
+    monkeypatch.setattr(fpga, "unconfigured", lambda loop="ceo": next(states))
+    pushed, asked = [], []
+    monkeypatch.setattr(fpga, "push_config_file", lambda path=None, clock=("external", 20e6): pushed.append(path))
+    seq = LockSequence(bench.devices, _fast(), fpga_profile=PROFILE,
+                       ask=lambda q, rows=None: asked.append(q) or True)
+    assert seq.run(), {k: (s.status, s.detail) for k, s in seq.steps.items()}
+    assert pushed == [None] and any("reads zeros" in q for q in asked)       # asked first (ask_before_fpga_write)
+    assert "pushed UCF_FFC-100_Parameters.xml" in seq.steps["fpga_attach"].detail
+
+
+def test_blank_fpga_push_declined_stops(bench, monkeypatch):
+    from vescentcomb_addons.comb_lock import LockSequence
+    fpga = bench.devices["fpga"]
+    monkeypatch.setattr(fpga, "unconfigured", lambda loop="ceo": "reference 0 Hz")
+    pushed = []
+    monkeypatch.setattr(fpga, "push_config_file", lambda *a, **k: pushed.append(1))
+    seq = LockSequence(bench.devices, _fast(), fpga_profile=PROFILE, ask=lambda q, rows=None: False)
+    assert not seq.run() and not pushed
+    assert seq.steps["fpga_attach"].status == "fail" and "declined" in seq.steps["fpga_attach"].detail
+
+
+def test_pzt_off_is_set_to_full_range_before_locking(bench):
+    from vescentcomb_addons.comb_lock import LockSequence
+    ffc = bench.devices["ffc"]
+    ffc.set_pzt_mode(0)
+    assert ffc.pzt_mode()[0] == 0
+    seq = LockSequence(bench.devices, _fast(), fpga_profile=PROFILE, ask=lambda q, rows=None: True)
+    assert seq.run()
+    assert ffc.pzt_mode()[0] == 2 and "PZT off → full range ×10" in seq.steps["pre"].detail
+
+
+def test_unconfigured_detects_zeros(bench):
+    fpga = bench.devices["fpga"]
+    fpga.attach()
+    assert fpga.unconfigured("ceo") == ""                      # simulator boots configured
+    sl = fpga.impl.sl
+    orig_ref, orig_pll = sl.get_ddc0_ref_freq_from_RAM, sl.pll[0].get_pll_settings
+    sl.get_ddc0_ref_freq_from_RAM = lambda: 0.0                 # like a box just powered up
+    sl.pll[0].get_pll_settings = lambda _sl: (0, 0, 0, 0, 0, False)
+    try:
+        why = fpga.unconfigured("ceo")
+        assert "reference 0 Hz" in why and "gains P, I, D all 0" in why
+    finally:
+        sl.get_ddc0_ref_freq_from_RAM, sl.pll[0].get_pll_settings = orig_ref, orig_pll
+
+
+
+def test_counter_offset_learned_while_locked(tmp_path):
+    import random
+    from vescentcomb.settings import Settings
+    from vescentcomb_addons.comb_lock.counter_offset import CounterOffsetLearner
+    s = Settings(tmp_path / "s.json", autosave=False)
+    L = CounterOffsetLearner(s)
+    rnd = random.Random(3)
+    poll = lambda raw, **kw: dict(dict(servo_on=True, target_beatnote=100.0, beatnote=100.0 - raw / 1e6,
+                                       pll_out_v=5.0, pll_min=3.0, pll_max=10.0), **kw)
+    t = 1000.0
+    for _ in range(70):                                   # 70 s locked, counter reads 13 Hz off, ±2 Hz jitter
+        t += 1
+        L.update(poll(13.0 + rnd.uniform(-2, 2)), now=t)
+    assert abs(L.offset_hz - 13.0) < 0.6
+    assert abs(L.error_hz(poll(13.0))) < 0.6              # shown as ~0 Hz while locked
+    assert not L.is_locked(poll(13.0, pll_out_v=9.99))     # railed is not locked
+    assert not L.is_locked(poll(13.0, servo_on=False))
+    L.update(poll(13.0, servo_on=False), now=t + 1)
+    assert L.locked_since is None and L.offset_hz is not None   # kept (saved) after an unlock
+
+
+
+def test_sequence_stops_when_the_laser_is_not_on(bench):
+    from vescentcomb_addons.comb_lock import LockSequence
+    ffc = bench.devices["ffc"]
+    orig = ffc.get_state
+    for code, name in ((1, "STANDBY"), (0, "OFF")):
+        ffc.get_state = lambda c=code: c
+        seq = LockSequence(bench.devices, _fast(), fpga_profile=PROFILE, ask=lambda q, rows=None: True)
+        assert not seq.run()
+        assert seq.steps["pre"].status == "fail" and f"laser is {name}" in seq.steps["pre"].detail
+    ffc.get_state = orig

@@ -30,11 +30,8 @@ class ReferencePanel(W.Panel):
         self.pill = W.Pill("—")
         super().__init__("10 MHz reference · GPS", self.pill)
         self.hub, self.settings, self.main = hub, settings, main
-        self.t = W.table(["Instrument", "Reference input", "How", "Using GPS 10 MHz", "Detail", "Enable"], 0)
+        self.t = W.table(["Instrument", "Reference input", "On GPS", "Detail"], 0)
         self.add(self.t)
-        self.add(W.label("Instruments that need telling are switched with the Enable box (written to the "
-                         "instrument and read back). Instruments marked “switches by itself” follow the signal "
-                         "at their input.", "hint"))
         self.rows: Dict[str, int] = {}
         self.boxes: Dict[str, QCheckBox] = {}
         hub.devices_changed.connect(self.rebuild)
@@ -43,30 +40,18 @@ class ReferencePanel(W.Panel):
 
     def rebuild(self):
         specs = {s.role: s for s in REGISTRY.references}
-        roles = [r for r, _ in sorted(REGISTRY.roles.items(), key=lambda x: x[1].order)
-                 if r in specs or self.hub.has(r)]
+        # only instruments that have a 10 MHz input (one without, like the FFC-100, isn't listed)
+        roles = [r for r, _ in sorted(REGISTRY.roles.items(), key=lambda x: x[1].order) if r in specs]
         self.t.setRowCount(len(roles))
+        self.t.setFixedHeight(32 + 30 * max(1, len(roles)))            # just the rows, no empty space
         self.rows.clear()
         self.boxes.clear()
         for i, role in enumerate(roles):
             self.rows[role] = i
             s = specs.get(role)
             con = self.hub.has(role)
-            if s is None:
-                W.set_row(self.t, i, [REGISTRY.role_label(role), "none", "—", "n/a", "no 10 MHz input", ""],
-                          {3: T.DIM})
-                self.t.setCellWidget(i, 5, None)
-                continue
-            W.set_row(self.t, i, [REGISTRY.role_label(role), s.input, MODE_TEXT.get(s.mode, s.mode),
-                                  "…" if con else "not connected", s.note, ""], {3: T.MUTED})
-            if s.mode == "switch" and s.option:
-                cb = QCheckBox()
-                cb.setEnabled(con)
-                cb.clicked.connect(lambda on, role=role, opt=s.option: self.set_ref(role, opt, on))
-                self.boxes[role] = cb
-                self.t.setCellWidget(i, 5, cb)
-            else:
-                self.t.setCellWidget(i, 5, None)
+            W.set_row(self.t, i, [REGISTRY.role_label(role), s.input, "…" if con else "not connected", s.note],
+                      {2: T.MUTED})
         self.t.resizeRowsToContents()
         self.t.setMinimumHeight(sum(self.t.rowHeight(i) for i in range(len(roles))) + 40)
         self._summary()
@@ -92,8 +77,7 @@ class ReferencePanel(W.Panel):
             det = s.note
         r = self.rows[role]
         txt, col = ({True: ("yes", T.OK), False: ("no", T.WARN), None: ("unknown", T.MUTED)})[use]
-        W.set_row(self.t, r, [REGISTRY.role_label(role), s.input, MODE_TEXT.get(s.mode, s.mode), txt, det, ""],
-                  {3: col})
+        W.set_row(self.t, r, [REGISTRY.role_label(role), s.input, txt, det], {2: col})
         cb = self.boxes.get(role)
         if cb is not None and use is not None:
             cb.blockSignals(True)

@@ -14,11 +14,10 @@ dependencies = [
     "PySide6>=6.5",
     "pyqtgraph>=0.13",
     "pyserial>=3.5",
-    "scipy>=1.7",
 ]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "scipy>=1.7"]
 
 [project.scripts]
 vescent-comb = "vescentcomb.gui.app:main"
@@ -28,7 +27,7 @@ vescent-comb-cli = "vescentcomb.cli:main"
 include = ["vescentcomb*"]
 
 [tool.setuptools.package-data]
-"vescentcomb" = ["addons/**/*"]
+"vescentcomb" = ["addons/**/*", "gui/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "vescentcomb/addons"]
