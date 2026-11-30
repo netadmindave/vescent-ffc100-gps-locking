@@ -8,7 +8,7 @@ import time
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QGridLayout
+from PySide6.QtWidgets import QHBoxLayout, QCheckBox, QFileDialog, QGridLayout
 
 from ..slicefpga import DDC_FILTERS, LOCK_AFFECTING
 from vescentcomb.settings import default_data_dir
@@ -168,7 +168,8 @@ class FPGAPage(Page):
         p.add_right(W.button("Refresh", slot=self.refresh_spectrum))
         p.add_right(box_spec)
         p.add_right(self.c_avg)
-        self.spec = W.plot(260, "Level (dBFS)", "Frequency (Hz)", title="fpga_adc_spectrum")
+        self.spec = W.plot(220, "Level (dBFS)", "Frequency (Hz)", title="fpga_adc_spectrum")
+        self.spec.setMaximumHeight(260)                # compact: no stretching to fill the row
         W.legend(self.spec)
         self.f_spec = W.Freshness(self.spec)
         self.c_spec = self.spec.plot(pen=W.pen(T.PLOT1, 1.2), name="ADC spectrum")
@@ -185,31 +186,39 @@ class FPGAPage(Page):
         p.add(self.spec)
         self.l_spec = W.label("", "mono")
         p.add(self.l_spec)
-        self.v.addWidget(p)
+        spec_panel = p                               # placed beside the IQ plot below
         self.seg_adc.changed.connect(lambda i: self.refresh_spectrum())
 
         # IQ ----------------------------------------------------------------------------------------------------
         self.seg_iq = W.bind(settings, "ui.fpga.iq_loop", W.Seg(["f_ceo", "optical"]), 0)
-        p = W.Panel("Baseband IQ (input mixed down by the DDC reference)", self.seg_iq)
+        p = W.Panel("Baseband IQ", self.seg_iq)
         box_iq, self.ck_iq, self.c_iq_s = W.refresh_every(settings, "ui.fpga.iq_refresh", 5)
         p.add_right(W.button("Refresh", slot=self.refresh_iq))
         p.add_right(box_iq)
-        self.iq = W.plot(300, "Q (FS)", "I (FS)", title="fpga_iq")
+        self.iq = W.plot(240, "Q (FS)", "I (FS)", title="fpga_iq")
+        self.iq.setFixedSize(240, 240)               # square; axes = the circle ±0.05 (set on each refresh)
         self.f_iq = W.Freshness(self.iq)
         self.iq.setAspectLocked(True)
+        self.iq.getPlotItem().enableAutoRange(False)
         self.c_iq = self.iq.plot(pen=None, symbol="o", symbolSize=2, symbolPen=None,
                                  symbolBrush=pg.mkBrush(T.PLOT1))
         p.add(self.iq)
-        self.l_iq = W.label("A round circle = a clean beat near the reference (as in the Vescent GUI).", "mono")
+        self.l_iq = W.label("A round circle = a clean beat near the reference.", "mono")
+        self.l_iq.setWordWrap(True)
+        self.l_iq.setMaximumWidth(260)
         p.add(self.l_iq)
-        self.v.addWidget(p)
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        row.addWidget(spec_panel, 1)
+        row.addWidget(p, 0)
+        self.v.addLayout(row)
         self.seg_iq.changed.connect(lambda i: self.refresh_iq())
 
         # phase noise ------------------------------------------------------------------------------------------
         self.seg_pn = W.Seg(["f_ceo", "optical"])
         p = W.Panel("In-loop phase noise S_φ (from DDC instantaneous frequency)", self.seg_pn)
         p.add_right(W.button("Measure", slot=self.measure_pn))
-        self.pn = W.plot(200, "rad²/Hz", "Hz")
+        self.pn = W.plot(170, "rad²/Hz", "Hz")
         self.f_pn = W.Freshness(self.pn)
         self.pn.setLogMode(x=True, y=True)
         self.c_pn = self.pn.plot(pen=W.pen(T.PLOT2, 1.2))
@@ -542,6 +551,9 @@ class FPGAPage(Page):
             self.f_iq.mark()
             from vescentcomb.core.units import eng
             rad = np.hypot(i, q)
+            lim = (float(np.max(rad)) if len(rad) else 0.5) + 0.05          # the circle ±0.05 in x and y
+            self.iq.setXRange(-lim, lim, padding=0)
+            self.iq.setYRange(-lim, lim, padding=0)
             self.l_iq.setText(f"{loop} · reference {eng(fc, 'Hz', 6)} · |IQ| mean {np.mean(rad):.3f} FS, "
                               f"spread {np.std(rad) / max(np.mean(rad), 1e-12) * 100:.1f} % · {len(i)} points")
         self.call(lambda d: d.iq(loop), done)

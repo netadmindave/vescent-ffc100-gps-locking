@@ -69,8 +69,11 @@ start-up (a comb that is already locked but that you didn't lock isn't watched):
 sequence finishes successfully, or when you tick it. The **Watchdog** box in the top bar shows whether it is on.
 
 The lock page has two tabs: **Sequence** (drift recalibration, steps, walk plot) and **Settings** (watchdog
-settings, parameters, step size table, sequence log). The first step checks the FFC-100 laser: OFF or STANDBY stops
-the sequence with a message to switch it on.
+settings, parameters, step size table, sequence log). The first step checks the FFC-100 laser. If it is OFF or in STANDBY the sequence brings it up: cavity setpoint :=
+actual cavity temperature, STANDBY, wait 20 s (`standby_wait_s`), LASER ON, then wait for mode-lock (up to 3 min,
+`modelock_timeout_s`). The FFC slow servo is always re-engaged (OFF, then ON) at the end: its enable flag survives a
+power cycle, so it can read ON without the servo running. When the sequence pushes a config to a blank FPGA, the
+FPGA page re-reads the box at once.
 
 ## FFC-100 page
 

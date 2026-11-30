@@ -1,7 +1,7 @@
 @echo off
-rem Builds a portable VescentComb for any Windows 10/11 (64-bit) PC - no Python needed there.
-rem   build_exe.bat          -> dist\VescentComb.exe   one file (unpacks itself at each start)
-rem   build_exe.bat folder   -> dist\VescentComb\      one folder (copy the whole folder; starts much faster)
+rem Builds a portable "Vescent Comb-GPS Locking" for any Windows 10/11 (64-bit) PC - no Python needed there.
+rem   build_exe.bat          -> dist\Vescent Comb-GPS Locking.exe   one file (unpacks itself at each start)
+rem   build_exe.bat folder   -> dist\Vescent Comb-GPS Locking\      one folder (copy the whole folder; starts much faster)
 rem
 rem It builds in its own clean environment with numpy etc. from pip wheels - never Anaconda's numpy/scipy
 rem (Intel MKL: a huge, slow-starting exe). Python comes from, in this order:
@@ -60,9 +60,9 @@ echo Building (a few minutes)...
 "%BP%" -m PyInstaller --clean --noconfirm packaging\vescent_comb.spec || goto :fail
 echo.
 if defined VC_ONEDIR (
-    echo Built: %HERE%dist\VescentComb\   ^(copy the whole folder; run VescentComb.exe inside^)
+    echo Built: %HERE%dist\Vescent Comb-GPS Locking\   ^(copy the whole folder; run "Vescent Comb-GPS Locking.exe" inside^)
 ) else (
-    echo Built: %HERE%dist\VescentComb.exe
+    echo Built: %HERE%dist\Vescent Comb-GPS Locking.exe
 )
 echo Test without hardware: add --sim
 pause

@@ -23,6 +23,7 @@ class _Bridge(QObject):
     finished = Signal(bool)
     started = Signal()
     wd_state = Signal(str, str)
+    fpga_pushed = Signal()
 
 
 class LockSequencePage(Page):
@@ -169,6 +170,7 @@ class LockSequencePage(Page):
         self.wd = None
         self.bridge.started.connect(self._on_started)
         self.bridge.wd_state.connect(self._on_wd_state)
+        self.bridge.fpga_pushed.connect(self._fpga_pushed)
         self.ck_wd.toggled.connect(self._wd_toggled)
         # not restored at start-up: an already-locked comb you didn't lock yourself isn't watched until you run
         # the lock sequence (which turns the watchdog on) or tick the box
@@ -327,6 +329,7 @@ class LockSequencePage(Page):
         self.seq = LockSequence(devs, params, self.settings.get("profiles.fpga", {}),
                                 on_step=self.bridge.step.emit, on_log=self.bridge.log.emit,
                                 on_sample=self.bridge.sample.emit, ask=self._ask_blocking)
+        self.seq.on_fpga_pushed = self.bridge.fpga_pushed.emit
         return self.seq
 
     def start(self):
@@ -369,6 +372,12 @@ class LockSequencePage(Page):
         return ok
 
     # ---- watchdog -----------------------------------------------------------------------------------------
+    def _fpga_pushed(self):
+        """The sequence pushed a config to the FPGA: the FPGA page re-reads the box (no more stale zeros)."""
+        pg = (getattr(self.main, "pages", {}) or {}).get("fpga") if self.main is not None else None
+        if pg is not None and hasattr(pg, "reread"):
+            pg.reread()
+
     def _wd_toggled(self, on):
         self._wd_sync()
 

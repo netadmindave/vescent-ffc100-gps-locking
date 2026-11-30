@@ -55,6 +55,8 @@ class LockParams:
     relock_tries: int = 3              # lock-check failures: pause, relock, try again this many times
     refresh_target: bool = True        # before every OPL #1 lock: target +nudge and back (fixes a stale offset)
     fpga_config_path: str = ""         # XML pushed when the f_ceo loop reads zeros (FPGA page choice; "" = UCF default)
+    standby_wait_s: float = 20.0       # laser OFF/STANDBY at start: time in STANDBY before LASER ON
+    modelock_timeout_s: float = 180.0  # … then wait at most this long for mode-lock
     pzt_mode_lock: int = 2             # FFC PZT off before a lock → set to this (2 = full range ×10, 1 = ×1)
     refresh_nudge_hz: float = 8.0      # bench fix: 100 MHz → 100.000008 MHz → 100 MHz
     refresh_wait_s: float = 3.0
@@ -116,6 +118,7 @@ class LockSequence:
                  on_step=None, on_log=None, on_sample=None, ask=None):
         self.d = devices
         self.p = params or LockParams()
+        self.on_fpga_pushed = None                 # called after the sequence pushed a config to the FPGA
         self.fpga_profile = fpga_profile or {}
         self.on_step = on_step or (lambda s: None)
         self.on_log = on_log or (lambda m: None)
@@ -224,9 +227,11 @@ class LockSequence:
         state = ffc.get_state()                          # 0 OFF · 1 STANDBY · 2 LASER ON
         name = ffc.STATE.get(state, f"unknown ({state})")
         self._log(f"FFC-100 laser: {name}")
-        if state != 2:
-            self._set("pre", "fail", f"FFC-100 laser is {name} — turn it on (FFC-100 page or front panel: "
-                                     "STANDBY, then LASER ON), then start again")
+        if state in (0, 1):
+            if not self._laser_up(ffc, state, dry):
+                return False
+        elif state != 2:
+            self._set("pre", "fail", f"FFC-100 laser state reads {name}")
             return False
         if not ffc.mode_locked():
             self._set("pre", "fail", "FFC-100 is not mode-locked")
@@ -284,6 +289,8 @@ class LockSequence:
                     self._log(f"pushing {name} (external 20 MHz clock)…")
                     fpga.push_config_file(self.p.fpga_config_path or None)
                     fpga.attach()
+                    if self.on_fpga_pushed:
+                        self.on_fpga_pushed()
                     why2 = fpga.unconfigured("ceo")
                     if why2:
                         self._set("fpga_attach", "fail", f"pushed {name} but the f_ceo loop still reads zeros ({why2})")
@@ -385,23 +392,58 @@ class LockSequence:
         self._check("OPL #1 servo on")
         return self._slow_servo(ffc, dry)
 
+    def _laser_up(self, ffc, state: int, dry: bool) -> bool:
+        """OFF / STANDBY → LASER ON: cavity setpoint := actual cavity temperature, STANDBY, wait, LASER ON, wait
+        until mode-locked. (No 'ready' query is known, so the STANDBY wait is a fixed time.)"""
+        p = self.p
+        name = ffc.STATE.get(state)
+        if dry:
+            self._set("pre", "skip", f"laser {name} · would: setpoint := cavity temp, STANDBY, wait "
+                                     f"{p.standby_wait_s:g} s, LASER ON, wait for mode-lock (dry run)")
+            return False
+        cav = ffc.cav_temp()
+        if isinstance(cav, float):
+            ffc.set_cav_setpoint(round(cav, 4))
+            self._log(f"laser {name}: cavity setpoint set to the actual cavity temperature {cav:.4f} °C")
+        if state == 0:
+            ffc.standby()
+            self._log("FFC-100 → STANDBY")
+        self._set("pre", "run", f"STANDBY · waiting {p.standby_wait_s:g} s before LASER ON")
+        self._sleep(p.standby_wait_s)
+        ffc.laser_on()
+        self._log("FFC-100 → LASER ON · waiting for mode-lock")
+        t0 = time.time()
+        while time.time() - t0 < p.modelock_timeout_s:
+            self._set("pre", "run", f"LASER ON · waiting for mode-lock ({time.time() - t0:.0f} s)")
+            if ffc.mode_locked():
+                self._log(f"FFC-100 mode-locked after {time.time() - t0:.0f} s")
+                return True
+            self._sleep(2.0)
+        self._set("pre", "fail", f"LASER ON but not mode-locked after {p.modelock_timeout_s:g} s")
+        return False
+
     def _slow_servo(self, ffc, dry: bool) -> bool:
         # 8. slow servo ------------------------------------------------------------------------------
         self._checkpoint()
         self._set("slow_servo", "run")
-        if ffc.slow_servo_on():
-            self._set("slow_servo", "done", "already ON")
-        elif dry:
-            self._set("slow_servo", "skip", "off · would turn on (dry run)")
+        was = ffc.slow_servo_on()
+        if dry:
+            self._set("slow_servo", "skip", ("enable flag ON · would re-engage" if was else "off · would turn on")
+                      + " (dry run)")
             return True
-        else:
-            ffc.set_slow_servo(True)
-            time.sleep(0.2)
-            if not ffc.slow_servo_on():
-                self._set("slow_servo", "fail", "slow servo readback is not ON")
-                return False
-            self._set("slow_servo", "done", "SLSRVEN 1 · readback ON")
-            self._log("FFC slow servo ON")
+        # SLSRVEN? is the enable flag, which the FFC keeps across power cycles: at a fresh start it can read ON
+        # while the servo isn't engaged. Writing it again engages it, so always (re)engage: OFF, then ON.
+        if was:
+            ffc.set_slow_servo(False)
+            self._sleep(0.5)
+        ffc.set_slow_servo(True)
+        self._sleep(0.2)
+        if not ffc.slow_servo_on():
+            self._set("slow_servo", "fail", "slow servo readback is not ON")
+            return False
+        self._set("slow_servo", "done", "re-engaged (flag was already ON) · readback ON" if was else
+                  "SLSRVEN 1 · readback ON")
+        self._log("FFC slow servo " + ("re-engaged" if was else "ON"))
         self._want["slow"] = True
         self._check("slow servo on")
         return True

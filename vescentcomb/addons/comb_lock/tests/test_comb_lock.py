@@ -118,8 +118,11 @@ def test_blank_fpga_gets_the_config_pushed(bench, monkeypatch):
     monkeypatch.setattr(fpga, "push_config_file", lambda path=None, clock=("external", 20e6): pushed.append(path))
     seq = LockSequence(bench.devices, _fast(), fpga_profile=PROFILE,
                        ask=lambda q, rows=None: asked.append(q) or True)
+    told = []
+    seq.on_fpga_pushed = lambda: told.append(1)                               # the FPGA page re-reads on this
     assert seq.run(), {k: (s.status, s.detail) for k, s in seq.steps.items()}
     assert pushed == [None] and any("reads zeros" in q for q in asked)       # asked first (ask_before_fpga_write)
+    assert told == [1]
     assert "pushed UCF_FFC-100_Parameters.xml" in seq.steps["fpga_attach"].detail
 
 
@@ -182,13 +185,54 @@ def test_counter_offset_learned_while_locked(tmp_path):
 
 
 
-def test_sequence_stops_when_the_laser_is_not_on(bench):
+def test_sequence_brings_the_laser_up_from_off_or_standby(bench):
+    """Laser OFF/STANDBY: setpoint := cavity temp, STANDBY, wait, LASER ON, wait for mode-lock, then lock."""
     from vescentcomb_addons.comb_lock import LockSequence
     ffc = bench.devices["ffc"]
-    orig = ffc.get_state
-    for code, name in ((1, "STANDBY"), (0, "OFF")):
-        ffc.get_state = lambda c=code: c
-        seq = LockSequence(bench.devices, _fast(), fpga_profile=PROFILE, ask=lambda q, rows=None: True)
-        assert not seq.run()
-        assert seq.steps["pre"].status == "fail" and f"laser is {name}" in seq.steps["pre"].detail
-    ffc.get_state = orig
+    for start in (0, 1):
+        if ffc.get_state() == 2:
+            ffc.set_state(1)
+        if start == 0:
+            ffc.set_state(0)
+        assert ffc.get_state() == start
+        sent = []
+        orig = ffc.set_cav_setpoint
+        ffc.set_cav_setpoint = lambda v: (sent.append(v), orig(v))[1]
+        seq = LockSequence(bench.devices, _fast(standby_wait_s=0.2, modelock_timeout_s=10), fpga_profile=PROFILE,
+                           ask=lambda q, rows=None: True)
+        before = ffc.cav_temp()
+        ok = seq.run()
+        ffc.set_cav_setpoint = orig
+        assert ok, {k: (st.status, st.detail) for k, st in seq.steps.items()}
+        assert ffc.get_state() == 2 and ffc.mode_locked()
+        assert sent and abs(sent[0] - before) < 0.01                # first: setpoint := cavity temp (then the walk)
+        assert "laser ON ✓" in seq.steps["pre"].detail
+
+
+def test_laser_that_never_mode_locks_stops_the_sequence(bench):
+    from vescentcomb_addons.comb_lock import LockSequence
+    ffc = bench.devices["ffc"]
+    ffc.set_state(1)
+    orig = ffc.mode_locked
+    ffc.mode_locked = lambda: False
+    seq = LockSequence(bench.devices, _fast(standby_wait_s=0.1, modelock_timeout_s=1), fpga_profile=PROFILE,
+                       ask=lambda q, rows=None: True)
+    assert not seq.run()
+    ffc.mode_locked = orig
+    assert seq.steps["pre"].status == "fail" and "not mode-locked after 1 s" in seq.steps["pre"].detail
+
+
+def test_slow_servo_is_re_engaged_when_the_flag_already_reads_on(bench):
+    from vescentcomb_addons.comb_lock import LockSequence
+    ffc = bench.devices["ffc"]
+    if ffc.get_state() != 2:
+        ffc.set_state(1) if ffc.get_state() == 0 else None
+        ffc.set_state(2)
+    ffc.set_slow_servo(True)                                       # flag ON from a previous session
+    calls = []
+    orig = ffc.set_slow_servo
+    ffc.set_slow_servo = lambda on: (calls.append(bool(on)), orig(on))[1]
+    seq = LockSequence(bench.devices, _fast(), fpga_profile=PROFILE, ask=lambda q, rows=None: True)
+    assert seq.run(), {k: (st.status, st.detail) for k, st in seq.steps.items()}
+    ffc.set_slow_servo = orig
+    assert calls[-2:] == [False, True] and "re-engaged" in seq.steps["slow_servo"].detail

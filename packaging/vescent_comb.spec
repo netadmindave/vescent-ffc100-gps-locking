@@ -1,8 +1,8 @@
 # PyInstaller spec: Vescent FFC-100 GPS locking as a portable Windows program (all libraries inside).
 #
-#   pyinstaller --clean --noconfirm packaging/vescent_comb.spec          → dist/VescentComb.exe  (one file)
+#   pyinstaller --clean --noconfirm packaging/vescent_comb.spec          → dist/Vescent Comb-GPS Locking.exe  (one file)
 #   set VC_ONEDIR=1 & pyinstaller --clean --noconfirm packaging/vescent_comb.spec
-#                                                                        → dist/VescentComb/     (one folder)
+#                                                                        → dist/Vescent Comb-GPS Locking/  (one folder)
 #
 # One file unpacks itself into %TEMP% on every start (slow where antivirus scans each file), so the bundle is
 # kept lean: only what the app imports. The one-folder build starts almost instantly.
@@ -34,6 +34,7 @@ for d, dirs, files in os.walk(os.path.join(PKG, "addons")):
 datas += collect_data_files("pyqtgraph", excludes=["**/examples/**", "**/opengl/**"])
 datas.append((os.path.join(PKG, "gui", "icons"), "vescentcomb/gui/icons"))      # window / taskbar icon
 ICON = os.path.join(SPECPATH, "vescentcomb.ico")                                  # the exe file's icon
+EXE_NAME = "Vescent Comb-GPS Locking"                                             # → "Vescent Comb-GPS Locking.exe"
 
 PG_SKIP = ("examples", "opengl", "jupyter", "canvas", "flowchart", "console", "multiprocess", "exporters.Matplotlib")
 hidden = (collect_submodules("vescentcomb", filter=lambda m: ".tests" not in m)
@@ -76,10 +77,10 @@ if not ONEDIR:
         splash = None
 
 if ONEDIR:
-    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="VescentComb", console=False, upx=False,
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=EXE_NAME, console=False, upx=False,
               icon=ICON)
-    coll = COLLECT(exe, a.binaries, a.datas, name="VescentComb", upx=False)
+    coll = COLLECT(exe, a.binaries, a.datas, name=EXE_NAME, upx=False)
 else:
     extra = [splash, splash.binaries] if splash else []
-    exe = EXE(pyz, a.scripts, *extra, a.binaries, a.datas, [], name="VescentComb", console=False, upx=False,
+    exe = EXE(pyz, a.scripts, *extra, a.binaries, a.datas, [], name=EXE_NAME, console=False, upx=False,
               runtime_tmpdir=None, debug=False, strip=False, icon=ICON)

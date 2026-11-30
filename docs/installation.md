@@ -30,9 +30,9 @@ For the test suite: `python -m pip install -e .[test]`.
 The whole application with Python and every library inside — nothing to install on the PC that runs it.
 Settings are shared with the installed app (`%LOCALAPPDATA%\vescentcomb\settings.json`).
 
-* **One file:** `build_exe.bat` → `dist\VescentComb.exe` (about 75 MB). It unpacks itself on every start (a
+* **One file:** `build_exe.bat` → `dist\Vescent Comb-GPS Locking.exe` (about 75 MB). It unpacks itself on every start (a
   "Starting…" window shows meanwhile), so it opens a few seconds slower, more where antivirus scans it.
-* **One folder:** `build_exe.bat folder` → `dist\VescentComb\`. Copy the whole folder; run `VescentComb.exe` in
+* **One folder:** `build_exe.bat folder` → `dist\Vescent Comb-GPS Locking\`. Copy the whole folder; run `Vescent Comb-GPS Locking.exe` in
   it. Nothing is unpacked, so it starts almost instantly.
 * `build_exe.bat` makes its own clean build environment: from a python.org Python 3.11–3.13 if there is one,
   otherwise from Anaconda / Miniconda (a private environment in `%LOCALAPPDATA%\vescentcomb-build\conda`; your own
@@ -41,7 +41,7 @@ Settings are shared with the installed app (`%LOCALAPPDATA%\vescentcomb\settings
 * **Or let GitHub build both:** Actions → "Build portable exe" → Run workflow; download `VescentComb-windows`
   (the exe and `VescentComb-folder.zip`). A tag like `v0.1.2` attaches them to that release.
 * If it can't start, it says why in a message box and writes `VescentComb-error.log`.
-* `VescentComb.exe --sim` runs it without hardware; `VescentComb.exe cli status` is the command-line tool.
+* `"Vescent Comb-GPS Locking.exe" --sim` runs it without hardware; `"Vescent Comb-GPS Locking.exe" cli status` is the command-line tool.
 
 ## Launch
 
