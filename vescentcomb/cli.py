@@ -1,4 +1,4 @@
-"""Vescent FFC-100 GPS locking (Vescent Comb) — command-line tool.
+"""Vescent Lock Management (FFC-100 comb → GPS, laser → comb) — command-line tool.
 
     vescent-comb-cli [--sim] [--settings FILE] [--json] COMMAND ...
 
@@ -233,7 +233,7 @@ def cmd_poll(ctx, a):
 
 
 def build_parser(extra=None) -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="vescent-comb-cli", description="Vescent FFC-100 GPS locking (Vescent Comb) — command line. Instruments come from the "
+    ap = argparse.ArgumentParser(prog="vescent-comb-cli", description="Vescent Lock Management — command line. Instruments come from the "
                                  "roles the GUI saved; nothing is scanned unless you ask.")
     ap.add_argument("--sim", action="store_true", help="use the simulated bench (no hardware)")
     ap.add_argument("--settings", help="settings file (default: the GUI's)")

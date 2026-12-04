@@ -315,6 +315,8 @@ class SliceOPL(Device):
                 "pll_min": self.get_pll_min(),
                 "pll_max": self.get_pll_max(),
                 "hold": self._on(self.get_integrator_hold()),
+                "lock_range": self.get_lock_range(),          # locked = |error| < lock range (front panel)
+                "pll_invert": self._on(self.get_pll_invert()),
             }
 
     def snapshot(self) -> Dict[str, Any]:

@@ -155,7 +155,7 @@ COLORS = {"INFO": "#C5CCD5", "WARN": "#E0B870", "ERROR": "#FF8A8A", "DEBUG": "#7
 class LogWindow(QMainWindow):
     def __init__(self, settings=None):
         super().__init__(None)
-        self.setWindowTitle("Logs — Comb Control")
+        self.setWindowTitle("Logs — Vescent Lock Management")
         self.resize(1100, 700)
         root = QWidget()
         root.setObjectName("root")

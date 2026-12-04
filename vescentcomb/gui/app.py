@@ -30,7 +30,7 @@ def install_wheel_guard(app):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="vescentcomb-gui", description="Comb Control GUI")
+    ap = argparse.ArgumentParser(prog="vescentcomb-gui", description="Vescent Lock Management GUI")
     ap.add_argument("--sim", action="store_true", help="run against the simulated bench (no hardware)")
     ap.add_argument("--settings", help="settings file (default: per-user app data folder)")
     ap.add_argument("--no-scan", action="store_true", help="don't open the device finder at startup")
@@ -57,7 +57,7 @@ def main(argv=None) -> int:
     if sys.platform == "win32":                  # own taskbar entry and icon (not grouped under python.exe)
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CREOL.VescentComb.GPSLocking")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CREOL.Vescent.LockManagement")
         except Exception:
             pass
     app = QApplication.instance() or QApplication(sys.argv)
@@ -71,7 +71,7 @@ def main(argv=None) -> int:
     if not _icon.isNull():
         app.setWindowIcon(_icon)                 # taskbar / dock, title bar and every window
     install_wheel_guard(app)
-    app.setApplicationName("Vescent Comb Control")
+    app.setApplicationName("Vescent Lock Management")
     app.setStyle("Fusion")
     app.setStyleSheet(theme.QSS)
 

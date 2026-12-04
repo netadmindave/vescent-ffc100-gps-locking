@@ -49,6 +49,10 @@ class LockParams:
     fceo_max_phase_rad: float = 1.5
     fceo_retries: int = 3
     dac0_max_frac: float = 0.15        # DAC0 further than this fraction of its range from 0 V -> recenter
+    fceo_retry_wait_s: float = 30.0    # between f_ceo lock attempts
+    opl1_check_range: bool = True      # watchdog: OPL #1 |error| must be inside the OPL's lock range (LOCKRNG)
+    opl1_rail_margin_frac: float = 0.05  # watchdog: OPL #1 PLL output within this fraction of PLLMIN/PLLMAX = near a rail
+    dac0_near_frac: float = 0.8        # watchdog: DAC0 (OSC MOD) this far from center = close to a rail
     check_pzt: bool = False            # also require the FFC PZT reading (CADCBV?) inside the range below
     pzt_min_v: float = 2.0
     pzt_max_v: float = 58.0
@@ -340,7 +344,8 @@ class LockSequence:
             elif dry:
                 self._set("fceo", "skip", "open · would lock (dry run)")
             else:
-                ok, ph = fpga.lock_and_verify("ceo", self.p.fceo_max_phase_rad, self.p.fceo_retries)
+                ok, ph = fpga.lock_and_verify("ceo", self.p.fceo_max_phase_rad, self.p.fceo_retries,
+                                              retry_wait_s=self.p.fceo_retry_wait_s, sleep=self._sleep)
                 if not ok:
                     self._set("fceo", "fail", f"could not lock after {self.p.fceo_retries} tries "
                                               f"(phase {ph})")
@@ -551,12 +556,24 @@ def lock_problems(d: Dict[str, Any], p: LockParams, want: Dict[str, bool]) -> Li
             ph = fpga.integrated_phase("ceo", max_age_s=5.0)
             if ph is not None and ph >= p.fceo_max_phase_rad:
                 probs.append(("fceo", f"f_ceo phase {ph:.2f} rad ≥ {p.fceo_max_phase_rad:g} rad"))
-            pos = fpga.dac_position(0)
-            if pos["off_center"] > p.dac0_max_frac:
-                probs.append(("dac0", f"DAC0 at {pos['v']:+.3f} V = {100 * pos['off_center']:.0f} % of range "
-                                      f"from center (limit {100 * p.dac0_max_frac:.0f} %)"))
-    if opl1 is not None and want.get("opl1") and not opl1.servo_on():
-        probs.append(("opl1", "OPL #1 servo off"))
+        # DAC0 (the FFC's OSC MOD input) is checked locked or not: when the lock is lost the integrator runs to a
+        # rail (±100 % on OSC MOD) and stays there — the firmware has no "stop when railed" setting, so the
+        # watchdog unlocks f_ceo (letting go of the rail), recentres DAC0 and relocks
+        pos = fpga.dac_position(0)
+        if pos["off_center"] >= 0.95:
+            probs.append(("dac0", f"OSC MOD (DAC0) railed at {pos['v']:+.3f} V ({100 * pos['off_center']:.0f} % of "
+                                  "range)"))
+        elif pos["off_center"] >= p.dac0_near_frac:
+            probs.append(("dac0", f"OSC MOD (DAC0) close to a rail: {pos['v']:+.3f} V "
+                                  f"({100 * pos['off_center']:.0f} % of range)"))
+        elif pos["off_center"] > p.dac0_max_frac:
+            probs.append(("dac0", f"DAC0 at {pos['v']:+.3f} V = {100 * pos['off_center']:.0f} % of range "
+                                  f"from center (limit {100 * p.dac0_max_frac:.0f} %)"))
+    if opl1 is not None and want.get("opl1"):
+        if not opl1.servo_on():
+            probs.append(("opl1", "OPL #1 servo off"))
+        else:
+            probs += opl1_problems(opl1, p)
     if ffc is not None and want.get("slow") and not ffc.slow_servo_on():
         probs.append(("slow", "slow servo off"))
     if ffc is not None and p.check_pzt and want.get("opl1"):
@@ -564,6 +581,25 @@ def lock_problems(d: Dict[str, Any], p: LockParams, want: Dict[str, bool]) -> Li
         if v is not None and not (p.pzt_min_v <= v <= p.pzt_max_v):
             probs.append(("pzt", f"PZT {v:.2f} V outside {p.pzt_min_v:g}–{p.pzt_max_v:g} V"))
     return probs
+
+
+def opl1_problems(opl1, p: LockParams) -> List[Tuple[str, str]]:
+    """OPL #1 with its servo on: error inside the lock range, PLL output not on / near a rail."""
+    out: List[Tuple[str, str]] = []
+    err = opl1.read_voltage("error")
+    if p.opl1_check_range:
+        rng = opl1.get_lock_range()
+        if isinstance(err, float) and isinstance(rng, float) and rng > 0 and abs(err) >= rng:
+            out.append(("opl1", f"OPL #1 error {err:+.3f} V outside the lock range ±{rng:g} V"))
+    lo, hi, v = opl1.get_pll_min(), opl1.get_pll_max(), opl1.read_voltage("pll_out")
+    if all(isinstance(x, float) for x in (lo, hi, v)) and hi > lo and p.opl1_rail_margin_frac > 0:
+        m = p.opl1_rail_margin_frac * (hi - lo)
+        if v <= lo + m or v >= hi - m:
+            side = "lower" if v <= lo + m else "upper"
+            railed = v <= lo + 0.01 * (hi - lo) or v >= hi - 0.01 * (hi - lo)
+            out.append(("opl1", f"OPL #1 PLL output {v:.2f} V {'railed' if railed else 'close to'} the {side} "
+                                f"rail ({lo:g} … {hi:g} V)"))
+    return out
 
 
 def recover(d: Dict[str, Any], p: LockParams, kinds, log: Callable[[str], None],
@@ -618,6 +654,7 @@ class LockWatchdog:
         # what to watch (changeable while running): f_ceo (needs the FPGA), OPL #1 servo, FFC slow servo
         self.watch = dict(fceo=True, opl1=True, slow=True, **(watch or {}))
         self.dac0_immediate = dac0_immediate
+        self.min_gap_s = 30.0                       # between relock attempts
         self.relocks: List[float] = []
         self._stop = threading.Event()
         self.hold = threading.Event()          # set while something else (a manual sequence) is running
@@ -637,6 +674,25 @@ class LockWatchdog:
 
     def _log(self, m):
         self.on_log(f"{time.strftime('%H:%M:%S')}  watchdog: {m}")
+
+    def _slow_on(self) -> bool:
+        now = time.time()
+        self.slow_fixes = [t for t in getattr(self, "slow_fixes", []) if now - t < 3600]
+        if len(self.slow_fixes) >= 12:
+            return False                         # it keeps dropping: let the full relock deal with it
+        ffc = self.d.get("ffc")
+        try:
+            ffc.set_slow_servo(True)
+            self._stop.wait(0.5)
+            ok = bool(ffc.slow_servo_on())
+        except Exception as e:
+            self._log(f"turning the slow servo back on failed: {e}")
+            return False
+        self.slow_fixes.append(now)
+        self._log("slow servo was off with every lock fine → turned it back on" + ("" if ok else
+                                                                                  " (readback still OFF)"))
+        self.on_state("ok" if ok else "warn", "slow servo turned back on" if ok else "slow servo readback OFF")
+        return ok
 
     def _want(self) -> Dict[str, bool]:
         w = self.watch
@@ -662,6 +718,12 @@ class LockWatchdog:
                 continue
             msg = "; ".join(m for _, m in probs)
             bad_since = bad_since or time.time()
+            if {k for k, _ in probs} == {"slow"} and time.time() - bad_since >= min(self.lost_s, 5.0):
+                # every lock checked and fine, only the slow servo is off (the FFC drops it after a momentary
+                # lock loss): turn it back on — no relock needed
+                if self._slow_on():
+                    bad_since = None
+                    continue
             dac0 = self.dac0_immediate and any(k == "dac0" for k, _ in probs)
             if not dac0 and time.time() - bad_since < self.lost_s:
                 self.on_state("warn", msg)
@@ -670,6 +732,9 @@ class LockWatchdog:
             self.relocks = [t for t in self.relocks if now - t < 3600]
             if len(self.relocks) >= self.max_per_hour:
                 self.on_state("error", f"{msg} · {self.max_per_hour} relocks this hour, not relocking")
+                continue
+            if self.relocks and now - self.relocks[-1] < self.min_gap_s:       # attempts at least 30 s apart
+                self.on_state("warn", f"{msg} · next relock in {self.min_gap_s - (now - self.relocks[-1]):.0f} s")
                 continue
             self.relocks.append(now)
             self._log(f"{msg} → relock {len(self.relocks)}/{self.max_per_hour} this hour")

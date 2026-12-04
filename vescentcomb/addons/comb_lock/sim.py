@@ -238,3 +238,5 @@ def install(world) -> None:
     box.close()
     HOOKS.set("slicefpga.discover", lambda: [{"host": "192.168.0.150", "mac": "00:26:32:f0:a9:6b"}])
     HOOKS.set("slicefpga.impl_factory", lambda host: SliceFPGA("127.0.0.1", world.fpga_sim.port))
+    from .laser_sim import install as _install_laser     # HP 8168D, OPL #2, HP 8563E
+    _install_laser(world)

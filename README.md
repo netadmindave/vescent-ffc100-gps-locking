@@ -1,24 +1,37 @@
-# Vescent FFC-100 GPS locking
+# Vescent Lock Management
 
-Locks a **Vescent FFC-100** fiber frequency comb to GPS: f_rep through a **SLICE-OPL** referenced to a GPS-disciplined
-10 MHz, and f_ceo with a **SLICE-FPGA-II** — as one guarded sequence, with a watchdog that keeps both locks.
+Locks a **Vescent FFC-100** fiber frequency comb to GPS — f_rep through a **SLICE-OPL** (OPL #1) referenced to a
+GPS-disciplined 10 MHz, f_ceo with a **SLICE-FPGA-II** — and locks a tunable **HP 8168D** laser to the comb through
+a second SLICE-OPL (OPL #2), with a watchdog that keeps the comb locks. (The laser lock used to be the separate
+Tunable Laser Stabilization app; it is now part of this one.)
 
-Part of a three-application bench for comb-referenced heterodyne measurements (CREOL, UCF):
+Part of a two-application bench for comb-referenced heterodyne measurements (CREOL, UCF):
 
 | Repository | Application |
 |---|---|
-| **Vescent FFC-100 GPS locking** (this) | comb and its locks (`vescent-comb`) |
-| Tunable Laser Stabilization | locks a tunable laser to the comb (`laser-lock`) |
+| **Vescent Lock Management** (this) | comb, its locks and the laser lock (`vescent-comb`) |
 | Lab Tools Management | the other bench instruments (`lab-tools`) |
 
 ## Features
 
-* One-button comb lock: pre-checks → f_ceo lock (phase < 1.5 rad) → cavity walk → OPL #1 and slow servo.
+* One-button comb lock: brings the FFC-100 laser up if it is off → f_ceo lock (pushes the FPGA config if the box is
+  blank) → cavity walk → OPL #1 and slow servo.
 * Every step re-checks every lock made so far; faults are recovered and the sequence retried.
-* Watchdog relocks after a lasting fault (at most 6 per hour).
-* Pages for the FFC-100, SLICE-FPGA-II (profile vs box, input spectrum, baseband IQ, DAC0 monitor) and OPL #1
-  (including servo auto-tune).
-* Publishes the comb state in `comb_status.json` for Tunable Laser Stabilization.
+* Watchdog (switched on by your own lock run) relocks after a lasting fault or a railed DAC0, attempts 30 s apart,
+  at most 6 per hour; its state is shown in the top bar.
+* Daily drift recalibration of OPL #1 (default 06:00) and a button for it.
+* Pages for the FFC-100, SLICE-FPGA-II (status: lock, input spectrum with DDC filter, IQ, phase noise; settings:
+  profile vs box, loop parameters, clock, config) and OPL #1 (including servo auto-tune). Trends show the last hour
+  with min / max insets.
+* Watchdog also checks that the FFC slow servo is still on (turns it back on by itself when every lock is fine),
+  that the OPL #1 error is inside its lock range and its PLL output isn't railed / near a rail, and that the OSC MOD
+  (DAC0) isn't railed or close to a rail.
+* **Laser lock** section: OPL #2 (same pages and features as OPL #1) with automatic PLL **invert hops** when the
+  output nears a rail (follows the laser across comb lock points), the HP 8168D laser page, and optionally the
+  HP 8563E spectrum analyzer as a read-only beat monitor.
+* Help → Manual (these docs), Help → About (version and patch) and Help → Diagnostics (memory, threads, GDI handles,
+  poll times — for slow-down reports).
+* Portable Windows program: `build_exe.bat` → "Vescent Lock Management.exe" (no Python needed on the PC).
 * Command-line tool and Python API; a full simulator for trying everything without hardware.
 
 ## Quick start

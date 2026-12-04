@@ -46,7 +46,7 @@ def test_gui_builds_connects_and_restores(app, world, tmp_path, monkeypatch):
         win.open_window(spec.key)
         _pump(app, 0.3)
     assert set(win.windows) == {w.key for w in REGISTRY.windows}
-    assert [c.key for c in REGISTRY.chain] == ["gps", "ffc", "ceo", "frep"]
+    assert [c.key for c in REGISTRY.chain] == ["gps", "ffc", "ceo", "frep", "laser"]
     win.show_page("fpga")
     fp = win.pages["fpga"]
     fp.refresh_iq(); fp.refresh_spectrum(); _pump(app, 1.0)

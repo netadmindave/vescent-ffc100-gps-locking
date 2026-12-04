@@ -74,6 +74,10 @@ class SliceSimulator:
             d = (a - BASE - 0x35 * 4) // 4
             if self.locked(0 if d == 0 else 1):
                 self.dac_walk[d] += self.rng.normal(0, 30)
+            else:                                       # unlocked: the output sits at the manual offset
+                off = self._bus(0x6000 + d) & 0xFFFF
+                off = off - 0x10000 if off >= 0x8000 else off
+                self.dac_walk[d] = float(off - (30000 if d == 2 else 0))
             v = int(np.clip(self.dac_walk[d], -30000, 30000)) + (30000 if d == 2 else 0)
             return v & 0xFFFFFFFF
         if a == AXI + 0x40000 or a == AXI + 0x40008 or a == AXI + 0x50000:

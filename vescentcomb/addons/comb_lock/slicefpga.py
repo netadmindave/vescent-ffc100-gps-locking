@@ -394,10 +394,13 @@ class SliceFPGA(Device):
         return v
 
     def lock_and_verify(self, loop: str = "ceo", max_phase_rad: float = 1.5,
-                        tries: int = 3, settle_s: float = 2.0) -> Tuple[bool, Optional[float]]:
-        """Lock (if open), then check integrated phase. Retries; returns (ok, phase)."""
+                        tries: int = 3, settle_s: float = 2.0, retry_wait_s: float = 30.0,
+                        sleep=time.sleep) -> Tuple[bool, Optional[float]]:
+        """Lock (if open), then check integrated phase. Retries ``retry_wait_s`` apart; returns (ok, phase)."""
         phase = None
-        for _ in range(tries):
+        for attempt in range(tries):
+            if attempt:
+                sleep(retry_wait_s)                  # time between attempts (bench: 30 s)
             if not self.is_locked(loop):
                 self.lock(loop)
                 time.sleep(settle_s)
@@ -405,7 +408,6 @@ class SliceFPGA(Device):
             if self.is_locked(loop) and (phase is None or phase < max_phase_rad):
                 return True, phase
             self.unlock(loop)
-            time.sleep(0.5)
         return False, phase
 
     def read_counters(self) -> Dict[str, Any]:

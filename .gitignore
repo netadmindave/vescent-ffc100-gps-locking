@@ -14,3 +14,4 @@ Lab Tools data/
 .build-venv/
 .build-conda/
 dist-folder/
+.api_ref_settings.json

@@ -17,11 +17,11 @@ class OverviewPage(Page):
         buttons = []
         if any(p.key == "combseq" for p in REGISTRY.pages):
             buttons.append(W.button("Comb lock sequence", "primary", lambda: main and main.show_page("combseq")))
-        if any(p.key == "laserlock" for p in REGISTRY.pages):
-            buttons.append(W.button("Laser lock", slot=lambda: main and main.show_page("laserlock")))
+        if any(p.key == "opl2" for p in REGISTRY.pages):
+            buttons.append(W.button("Laser lock · OPL #2", slot=lambda: main and main.show_page("opl2")))
         mods = [a.name for a in REGISTRY.addons.values() if a.type == "module"]
         n_tools = sum(1 for a in REGISTRY.addons.values() if a.type != "module")
-        self.header("Overview", "FFC-100 · GPS OPL #1 · SLICE-FPGA-II at a glance", buttons=buttons)
+        self.header("Overview", "Comb (FFC-100 · OPL #1 · SLICE-FPGA-II) and laser (OPL #2 · HP 8168D) at a glance", buttons=buttons)
         self.sub.setWordWrap(True)
         if not REGISTRY.addons:
             self.v.addWidget(W.label("No add-ons are enabled. Settings → Add-ons… lists the modules and tools found "
