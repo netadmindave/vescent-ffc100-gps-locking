@@ -13,7 +13,7 @@ Serial ports
 GPIB / USB-TMC (VISA) — only when an add-on registered a VISA classifier or probe
     Every address on every board is re-probed each start, because adapter numbers change with
     USB plug order. ``*IDN?`` (300 ms) is classified by the add-ons' classifiers; on timeout a
-    device clear, then each add-on's silent probe (``ID?`` for HP 8563E, status-byte read for the
+    device clear, then each add-on's silent probe (e.g. ``ID?`` for older HP instruments, status-byte read for the
     SWS17101 …) with a clear between them.
 Other buses
     Add-on scanners (the SLICE-FPGA-II UDP broadcast, …).
@@ -23,6 +23,7 @@ Roles follow model + serial, so a moved instrument is picked up and flagged (sta
 from __future__ import annotations
 
 import time
+from .core import claims
 from dataclasses import dataclass, field, asdict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -84,6 +85,7 @@ class ScanOptions:
     probe_exclusive_ports: bool = False   # let other probes talk to ports an exclusive probe claimed
     exclude: tuple = ()                   # addresses already open in this session (not re-probed)
     scanners: Dict[str, bool] = field(default_factory=dict)   # add-on scanner name -> on/off
+    extra_visa: tuple = ()                # LAN / gateway addresses VISA doesn't list by itself (always probed)
 
 
 @dataclass
@@ -176,6 +178,11 @@ def scan_serial(opts: ScanOptions) -> Tuple[List[Found], List[Found], List[Found
     for info in HOOKS.port_lister():
         if info.device in opts.exclude:
             continue
+        who = claims.holder(info.device)
+        if who:                                   # another app is driving it: never probe it
+            skipped.append(Found("skipped", info.device, "in use", how=f"in use by {who}", status="skipped",
+                                 raw=f"in use by {who}"))
+            continue
         if opts.skip_bluetooth and info.is_bluetooth:
             skipped.append(Found("skipped", info.device, "Bluetooth", how="skipped",
                                  status="skipped", raw=info.description))
@@ -226,7 +233,9 @@ def classify_idn(idn: str) -> Optional[str]:
 
 
 def probe_visa_resource(rm, res: str, opts: ScanOptions) -> Found:
-    bus = "GPIB" if res.upper().startswith("GPIB") else ("USB-TMC" if res.upper().startswith("USB") else "VISA")
+    u = res.upper()
+    bus = ("GPIB" if u.startswith("GPIB") else "USB-TMC" if u.startswith("USB") else
+           ("LAN-GPIB" if "GPIB" in u else "LAN") if u.startswith("TCPIP") else "VISA")
     try:
         inst = rm.open_resource(res)
     except Exception as e:
@@ -278,18 +287,47 @@ def probe_visa_resource(rm, res: str, opts: ScanOptions) -> Found:
             pass
 
 
+# LAN instruments VISA doesn't list by itself; probed on every GPIB/VISA scan (settings: visa.lan_addresses)
+DEFAULT_LAN = ()                                        # (the Rigol on 192.168.1.10 is out of the app)
+
+
+def lan_addresses(settings) -> List[str]:
+    v = settings.get("visa.lan_addresses") if settings is not None else None
+    return list(DEFAULT_LAN) if v is None else [str(x) for x in v]
+
+
+def lan_resource(text: str) -> Optional[str]:
+    """What you type → a VISA resource: "192.168.1.10" → TCPIP::192.168.1.10::INSTR;
+    "192.168.1.20,gpib0,5" (LAN–GPIB gateway) → TCPIP::192.168.1.20::gpib0,5::INSTR; full resources as given."""
+    import re
+    t = (text or "").strip()
+    if "::" in t:
+        return t
+    m = re.fullmatch(r"(\d{1,3}(?:\.\d{1,3}){3})(?:\s*,\s*(gpib\d*)\s*,\s*(\d{1,2}))?", t, re.I)
+    if not m or any(int(x) > 255 for x in m.group(1).split(".")):
+        return None
+    ip = m.group(1)
+    return f"TCPIP::{ip}::{m.group(2).lower()},{m.group(3)}::INSTR" if m.group(2) else f"TCPIP::{ip}::INSTR"
+
+
 def scan_visa(opts: ScanOptions) -> Tuple[List[Found], List[Found]]:
     found, unknown = [], []
     if not REGISTRY.visa_classifiers and not REGISTRY.visa_probes:
         return found, unknown                       # no VISA add-ons: pyvisa not needed
     try:
         rm = HOOKS.resource_manager()
-        resources = rm.list_resources("?*::INSTR")
     except Exception:
         return found, unknown
+    try:
+        listed = list(rm.list_resources("?*::INSTR"))
+    except Exception:
+        listed = []
+    resources = listed + [r for r in opts.extra_visa if r and r not in listed]   # LAN addresses too
     for res in resources:
         if res.upper().startswith("ASRL") or res in opts.exclude:
             continue  # serial ports are handled by scan_serial; open ones are not re-probed
+        if claims.holder(res):
+            continue  # another app is driving it: never probe it
         f = probe_visa_resource(rm, res, opts)
         (found if f.kind != "unknown" else unknown).append(f)
     return found, unknown
@@ -400,14 +438,22 @@ def remember_roles(result: ScanResult, settings) -> None:
 # opening
 
 def open_found(f: Found) -> Any:
-    """Open a found instrument with its add-on's opener (VISA instruments need none)."""
+    """Open a found instrument with its add-on's opener (VISA instruments need none).
+    Claims it first: if another app has it connected, raises ``claims.InUse`` without touching it."""
     _ensure_addons()
-    kind = f.kind
-    if kind in REGISTRY.openers:
-        return REGISTRY.openers[kind](f)
-    cls = REGISTRY.driver(kind)
-    inst = HOOKS.resource_manager().open_resource(f.address)
-    return cls(f.address, inst=inst)
+    who = claims.claim(f.address)
+    if who:
+        raise claims.InUse(f.address, who)
+    try:
+        kind = f.kind
+        if kind in REGISTRY.openers:
+            return REGISTRY.openers[kind](f)
+        cls = REGISTRY.driver(kind)
+        inst = HOOKS.resource_manager().open_resource(f.address)
+        return cls(f.address, inst=inst)
+    except Exception:
+        claims.release(f.address)
+        raise
 
 
 def reopen(f: Found) -> Any:
@@ -491,6 +537,8 @@ def connect_all(settings=None, opts: Optional[ScanOptions] = None, roles=None,
         settings = Settings()
     from .addonkit import ensure_loaded
     ensure_loaded(settings)
+    if opts is None:
+        opts = ScanOptions(extra_visa=tuple(lan_addresses(settings)))
     res = assign_roles(scan_all(opts, progress), settings.get("roles", {}))
     devices, errors = {}, {}
     for role, f in res.assignments.items():

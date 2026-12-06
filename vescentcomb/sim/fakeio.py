@@ -163,7 +163,8 @@ class FakeResourceManager:
         self.models = models
 
     def list_resources(self, query: str = "?*::INSTR"):
-        return tuple(self.models.keys())
+        hidden = getattr(self, "unlisted", set())
+        return tuple(k for k in self.models.keys() if k not in hidden)
 
     def open_resource(self, name: str, **kw):
         if name not in self.models:

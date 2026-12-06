@@ -39,9 +39,20 @@ class FPGAPage(Page):
                     [W.button("Attach (keep box settings)", "primary", self.attach),
                      W.button("Save box → profile", slot=self.save_profile)])
         self.v.addWidget(W.label("Normal connect is Attach: it reads what the box is running and changes "
-                                 "nothing. Settings below are read back from the FPGA registers. Push config "
-                                 "(bottom right) rewrites every register and ramps the 100 V boost converter, "
-                                 "so it only runs when you press it.", "info"))
+                                 "nothing. Settings (Settings tab) are read back from the FPGA registers. Push "
+                                 "config rewrites every register and ramps the 100 V boost converter, so it only "
+                                 "runs when you press it (or the lock sequence finds the box unconfigured).", "info"))
+        # Status tab: the lock and what it looks like · Settings tab: parameters, profile, clock, config
+        from PySide6.QtWidgets import QTabWidget, QVBoxLayout as _VB, QWidget as _W
+        self.tabs = QTabWidget()
+        _ts, _tt = _W(), _W()
+        sv, st = _VB(_ts), _VB(_tt)
+        for lay in (sv, st):
+            lay.setContentsMargins(0, 10, 0, 0)
+            lay.setSpacing(14)
+        self.tabs.addTab(_ts, "Status")
+        self.tabs.addTab(_tt, "Settings")
+        self.v.addWidget(self.tabs)
 
         # box vs profile -----------------------------------------------------------------------
         self.pill_diff = W.Pill("no profile")
@@ -64,15 +75,19 @@ class FPGAPage(Page):
 
         g = QGridLayout()
         g.setSpacing(14)
-        self.v.addLayout(g)
+        st.addLayout(g)
 
         # f_ceo loop ---------------------------------------------------------------------------------
-        p = W.Panel("f_ceo loop (ADC 0 → DDC 0 → PLL 0 → DAC 0)")
+        sp = W.Panel("f_ceo lock")                       # Status tab
         self.r_phase = W.Readout("Integrated phase noise", big=True, unit="rad (target < 1)")
         self.r_ctr = W.Readout("Counter error", big=True, unit="Hz")
-        p.add(W.hbox(self.r_phase, self.r_ctr, None))
         self.b_ceo = W.button("Lock f_ceo", "primary", lambda: self.toggle_lock("ceo"))
-        p.add(W.hbox(self.b_ceo, None))
+        sp.add(W.hbox(self.r_phase, self.r_ctr, self.b_ceo, None))
+        self._status_row = QHBoxLayout()
+        self._status_row.setSpacing(14)
+        self._status_row.addWidget(sp, 1)
+        sv.addLayout(self._status_row)
+        p = W.Panel("f_ceo loop (ADC 0 → DDC 0 → PLL 0 → DAC 0)")
         self.ceo_edits = {}
         items = []
         for key, cap, dec in CEO_FIELDS:
@@ -95,7 +110,7 @@ class FPGAPage(Page):
         self.hint_ref = W.label("Reference is 21.4 MHz in the UCF config; other notes give f_ceo = 21.6 MHz. "
                                 "Confirm before the first lock.", "hint")
         p.add(self.hint_ref)
-        g.addWidget(p, 0, 0, 3, 1)
+        g.addWidget(p, 0, 0, 2, 1)
 
         # clock ----------------------------------------------------------------------------------------
         p = W.Panel("Clock")
@@ -143,7 +158,7 @@ class FPGAPage(Page):
                       "lbl", wrap=True))
         self.l_mon = W.label("", "mono")
         p.add(self.l_mon)
-        g.addWidget(p, 2, 1)
+        self._status_row.addWidget(p, 1)                 # Monitor (DAC0) → Status tab
 
         # firmware & config ---------------------------------------------------------------------------------
         p = W.Panel("Config file & firmware")
@@ -156,7 +171,7 @@ class FPGAPage(Page):
                      W.button("Program FPGA…", "danger", self.program_fpga), None))
         p.add(W.label("Program FPGA reloads red_pitaya_top_extint_clk.bit (volatile); push config afterwards.",
                       "lbl", wrap=True))
-        g.addWidget(p, 3, 0, 1, 2)
+        g.addWidget(p, 2, 0, 1, 2)
         g.setColumnStretch(0, 3)
         g.setColumnStretch(1, 2)
 
@@ -190,11 +205,7 @@ class FPGAPage(Page):
         self.seg_adc.changed.connect(lambda i: self.refresh_spectrum())
 
         # IQ ----------------------------------------------------------------------------------------------------
-        self.seg_iq = W.bind(settings, "ui.fpga.iq_loop", W.Seg(["f_ceo", "optical"]), 0)
-        p = W.Panel("Baseband IQ", self.seg_iq)
-        box_iq, self.ck_iq, self.c_iq_s = W.refresh_every(settings, "ui.fpga.iq_refresh", 5)
-        p.add_right(W.button("Refresh", slot=self.refresh_iq))
-        p.add_right(box_iq)
+        p = W.Panel("Baseband IQ · f_ceo (every 1 s while shown)")
         self.iq = W.plot(240, "Q (FS)", "I (FS)", title="fpga_iq")
         self.iq.setFixedSize(240, 240)               # square; axes = the circle ±0.05 (set on each refresh)
         self.f_iq = W.Freshness(self.iq)
@@ -211,21 +222,21 @@ class FPGAPage(Page):
         row.setSpacing(14)
         row.addWidget(spec_panel, 1)
         row.addWidget(p, 0)
-        self.v.addLayout(row)
-        self.seg_iq.changed.connect(lambda i: self.refresh_iq())
+        sv.addLayout(row)
 
         # phase noise ------------------------------------------------------------------------------------------
         self.seg_pn = W.Seg(["f_ceo", "optical"])
         p = W.Panel("In-loop phase noise S_φ (from DDC instantaneous frequency)", self.seg_pn)
         p.add_right(W.button("Measure", slot=self.measure_pn))
         self.pn = W.plot(170, "rad²/Hz", "Hz")
+        self.pn.setMaximumHeight(220)
         self.f_pn = W.Freshness(self.pn)
         self.pn.setLogMode(x=True, y=True)
         self.c_pn = self.pn.plot(pen=W.pen(T.PLOT2, 1.2))
         p.add(self.pn)
         self.l_pn = W.label("", "mono")
         p.add(self.l_pn)
-        self.v.addWidget(p)
+        sv.addWidget(p)
 
         # counter trend ---------------------------------------------------------------------------------------
         p = W.Panel("f_ceo counter error (Hz)")
@@ -234,8 +245,9 @@ class FPGAPage(Page):
         self.c_ctr = self.ctr_plot.plot(pen=W.pen(T.PLOT1))
         self.hist = W.History()
         p.add(self.ctr_plot)
-        self.v.addWidget(p)
-        self.v.addStretch(1)
+        sv.addWidget(p)
+        sv.addStretch(1)
+        st.addStretch(1)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -525,7 +537,7 @@ class FPGAPage(Page):
         if now - self._last["spec"] >= ((self.c_spec_s.currentData() or 5) if self.ck_spec.isChecked() else 600):
             self._last["spec"] = now
             self.refresh_spectrum()
-        if now - self._last["iq"] >= ((self.c_iq_s.currentData() or 5) if self.ck_iq.isChecked() else 600):
+        if not getattr(self, "_iq_busy", False):     # IQ: every second while the page is shown
             self._last["iq"] = now
             self.refresh_iq()
 
@@ -543,9 +555,11 @@ class FPGAPage(Page):
     def refresh_iq(self):
         if not self.connected:
             return
-        loop = "ceo" if self.seg_iq.index() <= 0 else "optical"
+        loop = "ceo"
+        self._iq_busy = True
 
         def done(r):
+            self._iq_busy = False
             i, q, fc = r
             self.c_iq.setData(i, q)
             self.f_iq.mark()
@@ -556,7 +570,7 @@ class FPGAPage(Page):
             self.iq.setYRange(-lim, lim, padding=0)
             self.l_iq.setText(f"{loop} · reference {eng(fc, 'Hz', 6)} · |IQ| mean {np.mean(rad):.3f} FS, "
                               f"spread {np.std(rad) / max(np.mean(rad), 1e-12) * 100:.1f} % · {len(i)} points")
-        self.call(lambda d: d.iq(loop), done)
+        self.hub.call(self.ROLE, lambda d: d.iq(loop), done, on_error=lambda e: setattr(self, "_iq_busy", False))
 
     def refresh_spectrum(self):
         if not self.connected:

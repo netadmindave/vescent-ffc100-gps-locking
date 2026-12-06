@@ -303,7 +303,25 @@ class SliceOPL(Device):
         return isinstance(b, float) and b > min_mhz
 
     # ---- snapshot / poll ----------------------------------------------------------
+    #: 1 = every poll reads everything (OPL #1). OPL #2 sets 4: servo, error and PLL output — what the lock check
+    #: and the invert hops need — on every poll, the slow-changing rest (target, counter, reference, limits,
+    #: lock range, invert, hold) every 4th, so a poll is 3 queries instead of 11.
+    poll_full_every = 1
+
     def poll(self) -> Dict[str, Any]:
+        self._poll_n = getattr(self, "_poll_n", 0) + 1
+        cache = getattr(self, "_poll_cache", None)
+        if cache is not None and self.poll_full_every > 1 and self._poll_n % self.poll_full_every:
+            with self._lock:
+                d = dict(cache)
+                d.update(servo_on=self.servo_on(), error_v=self.read_voltage("error"),
+                         pll_out_v=self.read_voltage("pll_out"))
+            return d
+        d = self._poll_full()
+        self._poll_cache = d
+        return d
+
+    def _poll_full(self) -> Dict[str, Any]:
         with self._lock:
             return {
                 "servo_on": self.servo_on(),
@@ -315,6 +333,8 @@ class SliceOPL(Device):
                 "pll_min": self.get_pll_min(),
                 "pll_max": self.get_pll_max(),
                 "hold": self._on(self.get_integrator_hold()),
+                "lock_range": self.get_lock_range(),          # locked = |error| < lock range (front panel)
+                "pll_invert": self._on(self.get_pll_invert()),
             }
 
     def snapshot(self) -> Dict[str, Any]:

@@ -43,8 +43,13 @@ class World:
         self._ports.append(info)
         self._serial[info.device] = (handler, terminator, expected_baud, strip_lf)
 
-    def add_visa(self, resource: str, model) -> None:
+    def add_visa(self, resource: str, model, listed: bool = True) -> None:
+        """listed=False: reachable but not in VISA's own list (like a LAN instrument)."""
         self.visa_models[resource] = model
+        if not listed:
+            if not hasattr(self, "unlisted_visa"):
+                self.unlisted_visa = set()
+            self.unlisted_visa.add(resource)
 
     def add_rf_line(self, fn: Callable[[], List[Tuple[float, float]]]) -> None:
         self._rf.append(fn)
@@ -94,6 +99,8 @@ def install(speed: float = 1.0, cavity_tau_s: float = 3.0, settings=None) -> Wor
     h.port_lister = _WORLD.ports
     h.serial_factory = _WORLD.serial_factory
     rm = FakeResourceManager(_WORLD.visa_models)
+    _WORLD.unlisted_visa = set()                    # shared: add-ons' sims add to it later
+    rm.unlisted = _WORLD.unlisted_visa
     h.resource_manager = lambda: rm
     visaio.set_resource_manager(rm)
     h.simulated = True

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vescentcomb"
 version = "0.1.0"
-description = "Vescent Comb Control: FFC-100, GPS OPL #1, SLICE-FPGA-II and the comb locking process"
+description = "Vescent Lock Management: FFC-100 comb locked to GPS (OPL #1, SLICE-FPGA-II) and a tunable laser locked to the comb (OPL #2, HP 8168D)"
 requires-python = ">=3.9"
 dependencies = [
     "numpy",
@@ -14,6 +14,7 @@ dependencies = [
     "PySide6>=6.5",
     "pyqtgraph>=0.13",
     "pyserial>=3.5",
+    "pyvisa>=1.11",
 ]
 
 [project.optional-dependencies]

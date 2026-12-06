@@ -162,3 +162,18 @@ def test_watchdog_on_after_your_lock_run_and_tabs(world, tmp_path):
     page.ck_wd.setChecked(False)
     win.close()
     _pump(app, 0.3)
+
+
+def test_about_and_manual(all_addons):
+    from PySide6.QtWidgets import QApplication, QTextBrowser
+    from vescentcomb import _build
+    from vescentcomb.gui.help import AboutDialog, ManualDialog, about_text
+    app = QApplication.instance() or QApplication([])
+    assert _build.info()["patch"] == _build.PATCH and "patch" in _build.summary()
+    t = about_text()
+    assert "Version" in t and f">{_build.PATCH}<" in t
+    m = ManualDialog()
+    texts = [b.toPlainText() for b in m.findChildren(QTextBrowser)]
+    assert len(texts) >= 3 and any("Watchdog settings" in t for t in texts)   # the user guide, rendered
+    AboutDialog().close()
+    m.close()

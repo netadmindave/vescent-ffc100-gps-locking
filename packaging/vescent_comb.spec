@@ -1,8 +1,8 @@
 # PyInstaller spec: Vescent FFC-100 GPS locking as a portable Windows program (all libraries inside).
 #
-#   pyinstaller --clean --noconfirm packaging/vescent_comb.spec          → dist/Vescent Comb-GPS Locking.exe  (one file)
+#   pyinstaller --clean --noconfirm packaging/vescent_comb.spec          → dist/Vescent Lock Management.exe  (one file)
 #   set VC_ONEDIR=1 & pyinstaller --clean --noconfirm packaging/vescent_comb.spec
-#                                                                        → dist/Vescent Comb-GPS Locking/  (one folder)
+#                                                                        → dist/Vescent Lock Management/  (one folder)
 #
 # One file unpacks itself into %TEMP% on every start (slow where antivirus scans each file), so the bundle is
 # kept lean: only what the app imports. The one-folder build starts almost instantly.
@@ -33,14 +33,29 @@ for d, dirs, files in os.walk(os.path.join(PKG, "addons")):
             datas.append((os.path.join(d, f), os.path.relpath(d, ROOT)))
 datas += collect_data_files("pyqtgraph", excludes=["**/examples/**", "**/opengl/**"])
 datas.append((os.path.join(PKG, "gui", "icons"), "vescentcomb/gui/icons"))      # window / taskbar icon
+# build stamp for Help → About: patch (from vescentcomb/_build.py), date, and the git commit if built from a clone
+import datetime as _dt, json as _json, re as _re, subprocess as _sp, tempfile as _tf
+_patch = int(_re.search(r"PATCH = (\d+)", open(os.path.join(PKG, "_build.py")).read()).group(1))
+try:
+    _git = _sp.run(["git", "-C", ROOT, "describe", "--always", "--dirty"], capture_output=True, text=True,
+                   timeout=10).stdout.strip() or None
+except Exception:
+    _git = None
+_stamp_dir = _tf.mkdtemp(prefix="vc-build-")
+with open(os.path.join(_stamp_dir, "build.json"), "w", encoding="utf-8") as _fh:
+    _json.dump({"patch": _patch, "built": _dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "git": _git}, _fh)
+datas.append((os.path.join(_stamp_dir, "build.json"), "vescentcomb"))
+for _f in ("user-guide.md", "troubleshooting.md", "installation.md", "configuration.md"):     # Help → Manual
+    if os.path.exists(os.path.join(ROOT, "docs", _f)):
+        datas.append((os.path.join(ROOT, "docs", _f), "docs"))
 ICON = os.path.join(SPECPATH, "vescentcomb.ico")                                  # the exe file's icon
-EXE_NAME = "Vescent Comb-GPS Locking"                                             # → "Vescent Comb-GPS Locking.exe"
+EXE_NAME = "Vescent Lock Management"                                             # → "Vescent Lock Management.exe"
 
 PG_SKIP = ("examples", "opengl", "jupyter", "canvas", "flowchart", "console", "multiprocess", "exporters.Matplotlib")
 hidden = (collect_submodules("vescentcomb", filter=lambda m: ".tests" not in m)
           + collect_submodules("vescentcomb.addons.comb_lock", filter=lambda m: ".tests" not in m)
           + collect_submodules("pyqtgraph", filter=lambda m: not any(x in m for x in PG_SKIP))
-          + ["serial.tools.list_ports"])
+          + collect_submodules("pyvisa") + ["serial.tools.list_ports"])     # GPIB via the PC's VISA driver
 
 # not used by the app (pulled in only as optional extras of other libraries)
 EXCLUDE = ["scipy", "tkinter", "matplotlib", "IPython", "pytest", "PyQt5", "PyQt6", "PySide2", "pandas", "PIL", "lxml", "yaml",

@@ -5,7 +5,7 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout,
                                QWidget)
 
 from .. import discovery
@@ -36,12 +36,18 @@ class ConnectionsDialog(QDialog):
         self.settings = settings
         self.simulated = simulated
         self.setWindowTitle("Find and assign devices")
-        self.setMinimumSize(1100, 760)
+        self.setMinimumSize(760, 480)
         self.result_scan = None
         self.want_sim = False
-        v = QVBoxLayout(self)
-        v.setContentsMargins(18, 16, 18, 16)
+        outer = QVBoxLayout(self)                    # everything scrolls except the buttons at the bottom,
+        outer.setContentsMargins(0, 0, 0, 0)         # so the window fits any screen (taskbar included)
+        outer.setSpacing(0)
+        body = QWidget()
+        body.setObjectName("root")
+        v = QVBoxLayout(body)
+        v.setContentsMargins(18, 16, 18, 4)
         v.setSpacing(12)
+        outer.addWidget(W.scroll(body), 1)
         head = QHBoxLayout()
         col = QVBoxLayout()
         col.addWidget(W.label("Find and assign devices", "h1"))
@@ -62,7 +68,10 @@ class ConnectionsDialog(QDialog):
         self.o_ftdi = W.bind(settings, f"{k}.probe_exclusive", QCheckBox("Let every probe try ports an exclusive probe "
                                                                       "claimed"), False)
         self.o_quiet = W.bind(settings, f"{k}.only_on_change", QCheckBox("Show this dialog only when something changed"), False)
-        v.addLayout(W.hbox(self.o_bt, self.o_visa, *self.o_scan.values(), self.o_ftdi, self.o_quiet, None))
+        v.addLayout(W.grid([self.o_bt, self.o_visa, *self.o_scan.values(), self.o_ftdi, self.o_quiet], 3, 4))
+        v.addLayout(W.hbox(W.button("Scan COM ports", slot=lambda: self.rescan("serial")),
+                           W.button("Scan GPIB / VISA / LAN", slot=lambda: self.rescan("visa")), None))
+        v.addLayout(self._lan_row())
         if not REGISTRY.roles:
             v.addWidget(W.label("No add-ons are enabled, so there is nothing to look for. Settings → Add-ons… to "
                                 "turn modules and tools on.", "hint"))
@@ -105,7 +114,7 @@ class ConnectionsDialog(QDialog):
             self.role_status[role] = st
             h.addWidget(st, 1)
             items.append(W.field(label, row))
-        p.add(W.grid(items, 1))                            # one device per row: nothing overlaps
+        p.add(W.grid(items, 2))                            # two devices per row; each one's buttons under its list
         if "opl1" in self.role_combo and "opl2" in self.role_combo:
             p.add(W.hbox(W.button("⇄ Swap OPL #1 and #2", slot=self.swap_opls),
                          W.label("Identify flashes the OPL's front-panel backlight so you can see which box is which.",
@@ -116,7 +125,7 @@ class ConnectionsDialog(QDialog):
         self.l_count = W.label("", "lbl")
         p.add_right(self.l_count)
         self.t = W.table(["Port", "Bus", "Identified as", "How", "Serial", "Role", "Status"], 0)
-        self.t.setMinimumHeight(260)
+        self.t.setMinimumHeight(200)
         p.add(self.t)
         p.add(W.label("Serial: USB ID and serial number first (no bytes sent); CP210x → read-only Interbus (SuperK); "
                       "FTDI → only the WB-SG2's $A*; other CDC → *IDN? with CR (OPL), then CR LF (FFC-100). "
@@ -124,7 +133,10 @@ class ConnectionsDialog(QDialog):
                       "after any timeout.", "lbl", wrap=True))
         v.addWidget(p, 1)
 
-        foot = QHBoxLayout()
+        foot_w = QWidget()
+        foot_w.setObjectName("root")
+        foot = QHBoxLayout(foot_w)
+        foot.setContentsMargins(18, 6, 18, 12)
         self.ck_remember = QCheckBox("Remember these assignments")
         self.ck_remember.setChecked(True)
         foot.addWidget(self.ck_remember)
@@ -134,37 +146,105 @@ class ConnectionsDialog(QDialog):
         foot.addWidget(W.button("Skip (connect nothing)", slot=self.reject))
         self.b_connect = W.button("Connect all", "primary", self.accept)
         foot.addWidget(self.b_connect)
-        v.addLayout(foot)
+        outer.addWidget(foot_w)
+        self._fit_screen()
         self.bridge = _Bridge()
         self.bridge.done.connect(self._scanned)
         self.bridge.progress.connect(lambda m: self.pill.set(m, "idle"))
         self.bridge.visa.connect(self._visa_listed)
+        self._claim_timer = QTimer(self)                 # instruments another app has connected can't be picked
+        self._claim_timer.timeout.connect(self._check_claims)
+        self._claim_timer.start(1500)
+        for c in self.role_combo.values():
+            c.currentIndexChanged.connect(lambda *_: self._check_claims())
         self._fill_saved()
         for role in self.role_combo:
             self._show_state(role, role in self.connected)
         if self.failed:
             self.pill.set(f"{len(self.failed)} saved device(s) not answering — pick a port or Rescan", "warn")
 
+    def _fit_screen(self):
+        """Open at 1300 × 960 or the screen's free area (without the taskbar), whichever is smaller."""
+        scr = (self.parent().screen() if self.parent() is not None else None) or QApplication.primaryScreen()
+        if scr is None:
+            return
+        g = scr.availableGeometry()
+        w, h = min(1300, g.width() - 40), min(960, g.height() - 60)      # room for the title bar
+        self.resize(max(w, self.minimumWidth()), max(h, self.minimumHeight()))
+        self.move(g.x() + (g.width() - self.width()) // 2, g.y() + max(0, (g.height() - self.height() - 30) // 2))
+
     # --------------------------------------------------------------------------------------------
     def options(self) -> ScanOptions:
         return ScanOptions(skip_bluetooth=self.o_bt.isChecked(), visa=self.o_visa.isChecked(),
                            scanners={n: c.isChecked() for n, c in self.o_scan.items()},
-                           probe_exclusive_ports=self.o_ftdi.isChecked())
+                           probe_exclusive_ports=self.o_ftdi.isChecked(),
+                           extra_visa=tuple(discovery.lan_addresses(self.settings)))
 
-    def rescan(self):
-        self.pill.set("scanning…", "warn")
+    # ---- LAN addresses (VISA doesn't list LAN instruments by itself) ------------------------------
+    def _lan_row(self):
+        from PySide6.QtWidgets import QComboBox, QLineEdit
+        self.e_lan = QLineEdit()
+        self.e_lan.setPlaceholderText("IP address, e.g. 192.168.1.10  ·  LAN–GPIB gateway: 192.168.1.20,gpib0,5")
+        self.e_lan.returnPressed.connect(self._lan_add)
+        self.c_lan = QComboBox()
+        self._lan_fill()
+        return W.hbox(W.label("LAN", "lbl"), self.e_lan, W.button("Add + scan", slot=self._lan_add),
+                      self.c_lan, W.button("Remove", slot=self._lan_remove))
+
+    def _lan_fill(self):
+        self.c_lan.clear()
+        for a in discovery.lan_addresses(self.settings):
+            self.c_lan.addItem(a)
+        self.c_lan.setToolTip("Probed on every GPIB / VISA scan")
+
+    def _lan_add(self):
+        res = discovery.lan_resource(self.e_lan.text())
+        if res is None:
+            self.pill.set("not an IP address (e.g. 192.168.1.10) or a VISA resource", "warn")
+            return
+        cur = discovery.lan_addresses(self.settings)
+        if res not in cur:
+            self.settings.set("visa.lan_addresses", cur + [res])
+        self.e_lan.clear()
+        self._lan_fill()
+        self.rescan("visa")
+
+    def _lan_remove(self):
+        a = self.c_lan.currentText()
+        self.settings.set("visa.lan_addresses", [x for x in discovery.lan_addresses(self.settings) if x != a])
+        self._lan_fill()
+
+    def rescan(self, only=None):
+        """only = "serial" / "visa": scan that bus alone and keep the other section's results."""
+        self.pill.set("scanning…" if only is None else f"scanning {'COM ports' if only == 'serial' else 'GPIB / VISA / LAN'}…",
+                      "warn")
         self.b_connect.setEnabled(False)
         opts = self.options()
+        if only is not None:
+            opts.serial, opts.visa = only == "serial", only == "visa"
+            if only == "visa":
+                opts.scanners = {n: False for n in opts.scanners}
+        prev = self.result_scan
 
         def run():
             try:
                 res = discovery.scan_all(opts, progress=self.bridge.progress.emit,
                                          already_open=self.already_open)
+                if only is not None and prev is not None and not isinstance(prev, Exception):
+                    keep = lambda lst: [f for f in lst if self._bus_group(f.address) != only]
+                    res.found = keep(prev.found) + res.found
+                    res.unknown = keep(prev.unknown) + res.unknown
+                    res.skipped = keep(prev.skipped) + res.skipped
                 discovery.assign_roles(res, self.settings.get("roles", {}))
             except Exception as e:
                 res = e
             self.bridge.done.emit(res)
         threading.Thread(target=run, daemon=True).start()
+
+    @staticmethod
+    def _bus_group(address):
+        a = (address or "").upper()
+        return "serial" if a.startswith(("COM", "/DEV/", "ASRL")) else "visa"
 
     def _scanned(self, res):
         self.b_connect.setEnabled(True)
@@ -388,6 +468,27 @@ class ConnectionsDialog(QDialog):
             except RuntimeError:
                 pass
         main.connect_role(role, f, on_done=done, after=ev)
+
+    def _check_claims(self):
+        """Disable Connect / Reconnect for a role whose chosen instrument another app has connected."""
+        from ..core import claims
+        try:
+            ch = self.chosen()
+        except Exception:
+            return
+        main = self.parent()
+        for role in self.role_combo:
+            f = ch.get(role)
+            connected_here = bool(main is not None and getattr(main, "hub", None) is not None and main.hub.has(role))
+            who = claims.holder(f.address) if (f is not None and not connected_here) else None
+            self.role_btn[role].setEnabled(not who)
+            self.role_rbtn[role].setEnabled(not who)
+            if who:
+                self.role_status[role].setText(f"in use by {who}")
+                self.role_status[role].setToolTip(f"{f.address} is connected in {who}: disconnect it there first")
+            elif self.role_status[role].text().startswith("in use by"):
+                self.role_status[role].setText("")
+                self.role_status[role].setToolTip("")
 
     def connect_one(self, role):
         f = self.chosen().get(role)

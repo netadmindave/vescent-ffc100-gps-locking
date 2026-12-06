@@ -11,8 +11,8 @@ for development and with the simulator, but the instrument drivers are tested on
 * Ethernet to the SLICE-FPGA-II (static 192.168.0.x address on the PC)
 * USB to the FFC-100 and SLICE-OPL #1 (Vescent USB-serial)
 
-The Python dependencies (numpy, scipy, PySide6, pyqtgraph, pyserial, pyvisa) are installed
-automatically.
+The Python dependencies (numpy, PySide6, pyqtgraph, pyserial) are installed automatically. scipy is no longer
+needed (only the test suite uses it, to check the app's own signal processing against it).
 
 ## Install
 
@@ -30,18 +30,18 @@ For the test suite: `python -m pip install -e .[test]`.
 The whole application with Python and every library inside — nothing to install on the PC that runs it.
 Settings are shared with the installed app (`%LOCALAPPDATA%\vescentcomb\settings.json`).
 
-* **One file:** `build_exe.bat` → `dist\Vescent Comb-GPS Locking.exe` (about 75 MB). It unpacks itself on every start (a
+* **One file:** `build_exe.bat` → `dist\Vescent Lock Management.exe` (about 75 MB). It unpacks itself on every start (a
   "Starting…" window shows meanwhile), so it opens a few seconds slower, more where antivirus scans it.
-* **One folder:** `build_exe.bat folder` → `dist\Vescent Comb-GPS Locking\`. Copy the whole folder; run `Vescent Comb-GPS Locking.exe` in
+* **One folder:** `build_exe.bat folder` → `dist\Vescent Lock Management\`. Copy the whole folder; run `Vescent Lock Management.exe` in
   it. Nothing is unpacked, so it starts almost instantly.
 * `build_exe.bat` makes its own clean build environment: from a python.org Python 3.11–3.13 if there is one,
   otherwise from Anaconda / Miniconda (a private environment in `%LOCALAPPDATA%\vescentcomb-build\conda`; your own
   environments aren't touched). Either way numpy etc. come from pip wheels: Anaconda's numpy adds Intel MKL
   (hundreds of MB) and DLLs that exist only on the build PC, and the build refuses those.
-* **Or let GitHub build both:** Actions → "Build portable exe" → Run workflow; download `VescentComb-windows`
+* **Or let GitHub build both:** Actions → "Build portable exe" → Run workflow; download `VescentLockManagement-windows`
   (the exe and `VescentComb-folder.zip`). A tag like `v0.1.2` attaches them to that release.
 * If it can't start, it says why in a message box and writes `VescentComb-error.log`.
-* `"Vescent Comb-GPS Locking.exe" --sim` runs it without hardware; `"Vescent Comb-GPS Locking.exe" cli status` is the command-line tool.
+* `"Vescent Lock Management.exe" --sim` runs it without hardware; `"Vescent Lock Management.exe" cli status` is the command-line tool.
 
 ## Launch
 

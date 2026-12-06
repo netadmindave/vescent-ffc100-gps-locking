@@ -8,8 +8,15 @@ from vescentcomb import addonkit, discovery, sim
 from vescentcomb.settings import Settings
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _claims_dir(tmp_path_factory):
+    """Instrument claims go to a private folder, never the real shared one."""
+    import os
+    os.environ["BENCH_CLAIMS_DIR"] = str(tmp_path_factory.mktemp("claims"))
+
+
 @pytest.fixture(scope="session")
-def all_addons(tmp_path_factory):
+def all_addons(tmp_path_factory, _claims_dir):
     addonkit.reset()
     s = Settings(tmp_path_factory.mktemp("addons") / "settings.json", autosave=False)
     s.set("addons.dirs", [])                       # built-in add-ons only
