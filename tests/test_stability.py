@@ -1,4 +1,4 @@
-"""OPL #2 lock watchdog logic, Clear data, the HP 8168D limits, sticky tabs, no analyzer, freeze recorder."""
+"""OPL #2 lock watchdog logic, Clear data, the HP 8168D limits, sticky tabs, analyzer / scope only in\nData collection, freeze recorder."""
 import os
 import time
 
@@ -156,13 +156,19 @@ def test_watchdog_does_not_count_a_hop_as_an_unlock(all_addons):
     assert w.n["unlocks"] == 0 and w.state == "locked"
 
 
-def test_no_spectrum_analyzer_and_one_hour_plots(world, tmp_path, all_addons):
+def test_analyzer_and_scope_only_for_data_collection_and_one_hour_plots(world, tmp_path, all_addons):
     from vescentcomb.addonkit import REGISTRY
     from vescentcomb import discovery
-    assert "sa" not in REGISTRY.roles and "hp8563e" not in REGISTRY.drivers
-    assert not any("8563" in r for r in world.visa_models)               # nothing to find on GPIB
+    for role in ("sa", "scope"):                                         # connectable, offered by nothing else
+        assert role in REGISTRY.roles and not tuple(REGISTRY.roles[role].capabilities)
+        assert not REGISTRY.roles[role].bench_row
+        assert not any(p.role == role for p in REGISTRY.pages)
+        assert role not in REGISTRY.summaries
+        assert not any(r.role == role for r in REGISTRY.references)
+        assert not any(getattr(c, "role", None) == role for c in getattr(REGISTRY, "chain_pills", []))
+    assert not REGISTRY.on_connect.get("hp8563e") and not REGISTRY.on_connect.get("rigol_mho5104")
     res = discovery.assign_roles(discovery.scan_all(), {})
-    assert "sa" not in res.assignments
+    assert {"sa", "scope"} <= set(res.assignments)
     from PySide6.QtWidgets import QApplication
     from vescentcomb.gui.main_window import MainWindow
     from vescentcomb.settings import Settings
@@ -175,6 +181,7 @@ def test_no_spectrum_analyzer_and_one_hour_plots(world, tmp_path, all_addons):
     assert abs(st.t_min() - (time.time() - 3600)) < 5                    # the plots show the last hour
     tabs = [o.tabs.tabText(i) for i in range(o.tabs.count())]
     assert not any("8563" in t or "Beat monitor" in t for t in tabs)
+    assert {"sa", "scope"} <= set(win.pages["collect"].collectable_roles())
     win.close()
 
 

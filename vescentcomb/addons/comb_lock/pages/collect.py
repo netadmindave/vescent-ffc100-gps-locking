@@ -181,6 +181,14 @@ class InstrumentCard(W.Panel):
             items = []
             for key, label, default, typ, _extra in opts:
                 val = (self.saved.get("options") or {}).get(key, default) if same else default
+                if typ == "bool":
+                    w = QCheckBox(label)
+                    w.setChecked(bool(val))
+                    w.value = (lambda cb=w: 1.0 if cb.isChecked() else 0.0)      # read like the other options
+                    w.toggled.connect(lambda *_: self._changed())
+                    self._opts[key] = w
+                    items.append(w)
+                    continue
                 if typ == "hz":
                     w = W.EngEdit(float(val), "Hz")
                     w.editingFinished.connect(self._changed)
@@ -197,7 +205,13 @@ class InstrumentCard(W.Panel):
                 "slicefpga": "Counters are zero-dead-time with the box's own gate: sampling faster than the gate "
                              "repeats readings ('Counter reading is new' shows which are fresh). Integrated phase "
                              "computes a spectrum each sample (slow).",
-                "hp8168": "GPIB: a few ms per quantity."}.get(kind, "")
+                "hp8168": "GPIB: a few ms per quantity.",
+                "hp8563e": "Uses the analyzer as it is set on its front panel (center, span, RBW …); only the "
+                           "marker and, for the counter, MKFC are set. With 'a new sweep for each sample' every "
+                           "sample is a fresh single sweep (the analyzer stays in single-sweep mode afterwards); "
+                           "the marker counter takes one more sweep.",
+                "rigol_mho5104": "The scope's own automatic measurements (:MEASure:ITEM?) on its current "
+                                 "settings; a channel that is off or has no signal gives a blank."}.get(kind, "")
         if hint:
             self.dyn_l.addWidget(W.label(hint, "hint", wrap=True))
         self._changed()
@@ -264,7 +278,7 @@ class InstrumentCard(W.Panel):
         self.form.hide()
         self.run.show()
         names = html.escape(", ".join(f"{ch.label} ({ch.unit})" for ch in r.chans))
-        used = {"phase_fmax_hz": "ceo_phase_rad"}           # an option shows only with the quantity it is for
+        used = {"phase_fmax_hz": "ceo_phase_rad", "counter_res_hz": "counter_hz"}   # shown only with its quantity
         opts = "".join(f" · {html.escape(k)} {v:g}" for k, v in r.cfg.options.items()
                        if used.get(k) is None or used[k] in r.cfg.channels)
         self.l_used.setText(f"<b>Settings used</b> — {html.escape(r.label)}<br>Recording: {names}"

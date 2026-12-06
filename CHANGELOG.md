@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0 + patch 25
+* Start-up splash (exe): "Vescent Lock Management" (it said "Vescent FFC-100 GPS locking").
+* HP 8563E spectrum analyzer and Rigol MHO5104 oscilloscope back, for Data collection only (roles "sa" and
+  "scope" in Devices; no page, card, pill, reference or other feature uses them). Analyzer: marker peak
+  frequency / level, marker-counter frequency, −3 dB width, center / span / RBW / reference level / external
+  reference; option a new sweep per sample, counter resolution. Scope: 10 measurements on each of CH1–CH4.
+* Data collection cards: checkbox options.
+
 ## 0.1.0 + patch 24
 * Data collection is one **linked** collection: one sample rate, one sample period, one start and one stop for
   every instrument; samples on the same slot clock; one CSV (a row per slot, every instrument's values and read

@@ -55,6 +55,8 @@ Generated from the source by `tools/gen_api_reference.py`: each public class, fu
 - [`vescentcomb_addons.comb_lock.ffc100`](#vescentcomb_addonscomb_lockffc100)
 - [`vescentcomb_addons.comb_lock.gps_lock`](#vescentcomb_addonscomb_lockgps_lock)
 - [`vescentcomb_addons.comb_lock.hp8168`](#vescentcomb_addonscomb_lockhp8168)
+- [`vescentcomb_addons.comb_lock.hp8563e`](#vescentcomb_addonscomb_lockhp8563e)
+- [`vescentcomb_addons.comb_lock.hp8563e_sim`](#vescentcomb_addonscomb_lockhp8563e_sim)
 - [`vescentcomb_addons.comb_lock.laser_setpoints`](#vescentcomb_addonscomb_locklaser_setpoints)
 - [`vescentcomb_addons.comb_lock.laser_sim`](#vescentcomb_addonscomb_locklaser_sim)
 - [`vescentcomb_addons.comb_lock.laser_stability`](#vescentcomb_addonscomb_locklaser_stability)
@@ -62,7 +64,9 @@ Generated from the source by `tools/gen_api_reference.py`: each public class, fu
 - [`vescentcomb_addons.comb_lock.opl_hop`](#vescentcomb_addonscomb_lockopl_hop)
 - [`vescentcomb_addons.comb_lock.overview`](#vescentcomb_addonscomb_lockoverview)
 - [`vescentcomb_addons.comb_lock.rail_relock`](#vescentcomb_addonscomb_lockrail_relock)
+- [`vescentcomb_addons.comb_lock.rigol_mho5104`](#vescentcomb_addonscomb_lockrigol_mho5104)
 - [`vescentcomb_addons.comb_lock.scope_owner`](#vescentcomb_addonscomb_lockscope_owner)
+- [`vescentcomb_addons.comb_lock.scope_sim`](#vescentcomb_addonscomb_lockscope_sim)
 - [`vescentcomb_addons.comb_lock.sim`](#vescentcomb_addonscomb_locksim)
 - [`vescentcomb_addons.comb_lock.slicefpga`](#vescentcomb_addonscomb_lockslicefpga)
 - [`vescentcomb_addons.comb_lock.sliceopl`](#vescentcomb_addonscomb_locksliceopl)
@@ -1131,7 +1135,7 @@ scipy.signal.welch: one-sided PSD (density), 50 % overlap, each segment's mean r
 
 ## `vescentcomb_addons.comb_lock`
 
-Vescent Lock Management — FFC-100 comb locked to GPS (OPL #1 f_rep, SLICE-FPGA-II f_ceo) and the HP 8168D laser locked to the comb (OPL #2 → Brimrose AOM).
+Vescent Lock Management — FFC-100 comb locked to GPS (OPL #1 f_rep, SLICE-FPGA-II f_ceo) and the HP 8168D laser locked to the comb (OPL #2 → Brimrose AOM). The HP 8563E and the Rigol MHO5104 are there for Data collection only.
 
 ### `register(api)`
 
@@ -1273,7 +1277,7 @@ True when the daily recalibration should run now: at/after the set time, inside 
 
 ## `vescentcomb_addons.comb_lock.features`
 
-What this bench uses. No oscilloscope or spectrum analyzer: the laser lock is judged from the OPL #2 itself. The oscilloscope (Rigol MHO5104) is out of the app. Its driver stays in the code (rigol_mho5104.py); set SCOPE_ENABLED = True to bring it back.
+What this bench uses. The laser lock is judged from the OPL #2 itself: the oscilloscope (Rigol MHO5104) and the spectrum analyzer (HP 8563E) are used by Data collection only (no capability, so no other feature offers them). SCOPE_ENABLED stays False: it would bring back the old scope features of the laser lock.
 
 
 ## `vescentcomb_addons.comb_lock.ffc100`
@@ -1421,6 +1425,59 @@ HP / Agilent 8168D and 8168E tunable laser sources (GPIB, SCPI-like).
 - `stepped_sweep(self, start_nm, stop_nm, step_nm, dwell_s=0.5, callback=None, stop_event=None, confirm=True)` — Software step + dwell. Output on at start, always off at the end.
 
 
+## `vescentcomb_addons.comb_lock.hp8563e`
+
+HP / Agilent 8563E spectrum analyzer (GPIB, HP proprietary commands).
+
+### class `HP8563E(resource=None, inst=None, timeout_ms=30000, sweep_timeout_s=120)`
+
+- `amplitude_unit(self)`
+- `clear(self)`
+- `close(self)`
+- `configure(self, center_hz=None, span_hz=None, ref_dbm=None, rbw_hz=None, vbw_hz=None, atten_db=None, sweep_time_s=None)`
+- `continuous(self)`
+- `ext_ref(self)`
+- `fetch_trace(self, trace='TRA')`
+- `get_scale(self)`
+- `identify(self)`
+- `marker_at(self, f_hz)`
+- `markers_off(self)`
+- `next_peak(self)`
+- `peak_search(self)`
+- `poll(self)` — Fast status read used by the GUI at ~1 Hz. Defaults to snapshot().
+- `qf(self, cmd)`
+- `reset(self)`
+- `set_averaging(self, count=10, enable=True)`
+- `set_center_hz(self, f)`
+- `set_detector(self, mode='POS')`
+- `set_ext_ref(self, on)`
+- `set_rbw_hz(self, f)`
+- `set_ref_dbm(self, d)`
+- `set_scale(self, scale='log', db_per_div=10)` — 'log' → LG n dB/div with dBm; 'lin' → LN with watts (traces then come back in W).
+- `set_span_hz(self, f)`
+- `set_start_stop(self, a, b)`
+- `set_trace_mode(self, mode='CLRW', trace='TRA')`
+- `set_vbw_hz(self, f)`
+- `settings(self)`
+- `single_sweep(self)`
+- `snapshot(self)`
+- `stitched_sweep(self, start_hz, stop_hz, resolution_hz=None, total_points=None, rbw_hz=None, vbw_hz=None, stop_event=None, progress=None)`
+- `sweep_and_fetch(self, trace='TRA')`
+- `w(self, cmd)`
+- `write_option(self, key, value=None, readback=True)`
+
+
+## `vescentcomb_addons.comb_lock.hp8563e_sim`
+
+Simulated HP 8563E for Laser Lock: shows the laser↔comb beat (narrow when OPL #2 is locked).
+
+### class `HP8563EModel(world)`
+
+- `handle(self, c)`
+
+### `install(world)`
+
+
 ## `vescentcomb_addons.comb_lock.laser_setpoints`
 
 Laser wavelength / power working range for the comb lock, and "fields follow the laser".
@@ -1443,7 +1500,7 @@ Decides when the entry fields may be refreshed from the laser.
 
 ## `vescentcomb_addons.comb_lock.laser_sim`
 
-Simulator for the laser side: HP 8168D on GPIB2::2, SLICE-OPL #2 on COM11.
+Simulator for the laser side: HP 8168D on GPIB2::2, SLICE-OPL #2 on COM11; for data collection only the HP 8563E on GPIB0::18 and the Rigol MHO5104 on USB.
 
 ### class `HP8168Model(model='HP8168D', serial='3610G00108')`
 
@@ -1574,6 +1631,80 @@ True if the PLL output is on a rail for the whole of ``seconds`` (any sample off
 Servo OFF, wait ``off_wait_s``, then engage (with the invert step).
 
 
+## `vescentcomb_addons.comb_lock.rigol_mho5104`
+
+Rigol MHO5104 oscilloscope (USB-TMC, SCPI).
+
+### class `RigolMHO5104(resource=None, inst=None, timeout_ms=5000)`
+
+- `arm_and_wait(self, timeout_s=20)` — :SINGle, then require the status to LEAVE stop before waiting for it.
+- `autorange_displayed(self, fill_divisions=6.0)` — Auto V/div on every displayed channel; returns {channel: V/div}.
+- `autorange_vertical(self, channel=1, fill_divisions=6.0, passes=4, coarse=True)` — Adjust V/div so Vpp fills ~6 of 8 divisions (from the monitor notebook).
+- `autoscale(self)` — MHO5000: :AUToset (:AUToscale is not defined on this series).
+- `capture(self, channel=1, max_points=None)` — Generic "scope" capability: CH<n> -> (t_s, v_V); leaves the scope running. At most ``max_points`` (1 M by default) so a deep memory setting can't stall the link.
+- `capture_channels(self, channels, points=None, fmt='WORD')` — Capture several channels from ONE stopped acquisition (shared time axis).
+- `capture_waveform(self, channel=1, points=None, fmt='WORD', chunk_points=1000000, resume=False)` — Read CH<n> from deep memory. Returns (t_s, v_V, preamble).
+- `channel_display(self, n, on)`
+- `check_errors(self)`
+- `clear_display(self)`
+- `close(self)`
+- `cursor_item(self)`
+- `cursor_mode(self, mode='MAN')`
+- `ext_ref(self)`
+- `force_trigger(self)`
+- `get_acquire(self)`
+- `get_all_channels(self)`
+- `get_awg(self)`
+- `get_channel(self, n)`
+- `get_math(self, math_n)`
+- `get_timebase(self)`
+- `get_trigger(self)`
+- `identify(self)`
+- `math_display(self, math_n, on)`
+- `measure(self, item, channel=1)`
+- `measure_all(self, channel=1, items=None)`
+- `option_query(self, cmd)`
+- `option_write(self, cmd)`
+- `plan_nyquist(freq_hz, mdepth=100000)` — Same arithmetic as scope_setup_for_nyquist() in the notebook.
+- `poll(self)` — Kept to one query: anything more is read when a window asks for it.
+- `q(self, cmd, timeout_ms=None)`
+- `qf(self, cmd, timeout_ms=None)`
+- `read_preamble(self)`
+- `recover(self)`
+- `reset(self)`
+- `run(self)`
+- `save_waveform(self, path, channels=(1,), points=None, fmt='WORD')`
+- `screen_capture(self, channels)` — What the screen shows right now (:WAVeform:MODE NORMal, BYTE): small, quick, and the scope keeps running. Returns {channel: (t_s, v_V)}.
+- `screenshot(self, path)`
+- `screenshot_bytes(self)` — Returns PNG bytes (BMP if Pillow is missing).
+- `set_acquire(self, acq_type='NORM', averages=4, mdepth=None)`
+- `set_acquire_type(self, t)`
+- `set_awg_frequency(self, hz)`
+- `set_awg_function(self, func='SIN')`
+- `set_channel(self, n, scale_v=None, offset_v=None, coupling=None, bwlimit=None, probe=None, impedance=None, unit=None, invert=None, display=None)`
+- `set_ext_ref(self, on)` — Rear 10 MHz REF IN on/off (Utility → EXT 10M IN).
+- `set_math(self, math_n=1, operator='ADD', source1='CHAN1', source2='CHAN2', scale=1.0, offset=0.0, display=True, fft_center_hz=None, fft_window='HANN', fft_unit='DB')`
+- `set_math_fft_center(self, math_n, center_hz)`
+- `set_math_fft_span(self, span_hz, mdepth=None)` — FFT span = MDEPth / (timebase × 20); sets the timebase to get it.
+- `set_memory_depth(self, n)`
+- `set_ref_clock(self, mode)` — CINP (use the external 10 MHz), COUT (output the internal one) or OFF.
+- `set_timebase(self, scale_s, offset_s=0.0, mode='MAIN')`
+- `set_timebase_offset(self, off_s)`
+- `set_timebase_scale(self, scale_s)`
+- `set_trigger_edge(self, source='CHAN1', slope='POS', level_v=0.0, sweep='AUTO', coupling='DC', holdoff_s=8e-09)`
+- `set_trigger_pulse(self, source='CHAN1', when='GRE', width_s=1e-06, level_v=0.0, sweep='AUTO')`
+- `setup_for_nyquist(self, freq_hz, channel=1, mdepth=100000, coupling='DC', probe=1, trigger_level_v=0.0, trigger_slope='POS')`
+- `single(self)`
+- `snapshot(self)`
+- `status(self)`
+- `stop(self)`
+- `trigger_status(self)`
+- `w(self, cmd, quiet=False)`
+- `wait_trigger(self, timeout_s=10)`
+
+### `build_options()`
+
+
 ## `vescentcomb_addons.comb_lock.scope_owner`
 
 Who may use the Rigol right now: the Rigol window, or one OPL #2 / Laser lock feature — never both.
@@ -1605,6 +1736,19 @@ Tests only.
 The Rigol window is open and no feature is still holding the scope.
 
 ### `window_open()`
+
+
+## `vescentcomb_addons.comb_lock.scope_sim`
+
+Simulated Rigol MHO5104 oscilloscope (USB) for data collection: channels, timebase, trigger, measurements (:MEASure:ITEM?) and waveforms — CH1 the comb's in-loop phase noise, CH2 the laser–comb beat.
+
+### class `RigolModel(world)`
+
+- `binary(self, cmd)`
+- `handle(self, c)`
+- `srate(self)`
+
+### `install(world)`
 
 
 ## `vescentcomb_addons.comb_lock.sim`

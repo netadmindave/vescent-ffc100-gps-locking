@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import numpy as np
+
 NAN = float("nan")
 
 
@@ -133,12 +135,97 @@ LASER = [
     Channel("output_on", "Output on", "0/1", lambda d, c, o: d.output_is_on(), "Laser", True),
 ]
 
+# ---- HP 8563E spectrum analyzer (data collection only) -------------------------------------------------------
+def _sa_sweep(d, c, o):
+    """One sweep per sample (option), shared by every quantity of the sample."""
+    def go():
+        if o.get("sweep_each", 1.0):
+            if not d.single_sweep():
+                raise RuntimeError("sweep timed out")
+        return True
+    return _cached(c, "sweep", go)
+
+
+def _sa_peak(d, c, o):
+    _sa_sweep(d, c, o)
+    return _cached(c, "peak", d.peak_search)
+
+
+def _sa_counter(d, c, o):
+    """Marker counter at the peak: MKFC on with the chosen resolution, one more sweep, then MKF?."""
+    _sa_peak(d, c, o)
+    res = float(o.get("counter_res_hz") or 10.0)
+    d.write_option("counter_on", True, readback=False)
+    d.write_option("counter_res_hz", res, readback=False)
+    if not d.single_sweep():
+        raise RuntimeError("counter sweep timed out")
+    return d.qf("MKF?")
+
+
+def _sa_fwhm(d, c, o):
+    """−3 dB width of the highest peak in the trace (linear interpolation between points)."""
+    _sa_sweep(d, c, o)
+    f, a = _cached(c, "trace", d.fetch_trace)
+    if not len(a):
+        return NAN
+    if d.amplitude_unit().upper() != "DBM" and (a > 0).all():   # linear volts → dBm (50 Ω)
+        a = 10 * np.log10(a ** 2 / 50 / 1e-3)
+    i = int(a.argmax())
+    half = a[i] - 3.0
+
+    def edge(rng):
+        prev = i
+        for j in rng:
+            if a[j] < half:
+                return f[prev] + (f[j] - f[prev]) * (a[prev] - half) / (a[prev] - a[j])
+            prev = j
+        return None
+    lo, hi = edge(range(i - 1, -1, -1)), edge(range(i + 1, len(a)))
+    return (hi - lo) if lo is not None and hi is not None else NAN
+
+
+def _sa_set(key):
+    return lambda d, c, o: _cached(c, "settings", d.settings).get(key)
+
+
+SA = [
+    Channel("peak_hz", "Peak frequency (marker)", "Hz", lambda d, c, o: _sa_peak(d, c, o)[0], "Peak", True),
+    Channel("peak_dbm", "Peak level (marker)", "dBm", lambda d, c, o: _sa_peak(d, c, o)[1], "Peak", True),
+    Channel("counter_hz", "Peak frequency (marker counter, MKFC)", "Hz", _sa_counter, "Counter"),
+    Channel("fwhm_hz", "Peak −3 dB width (from the trace)", "Hz", _sa_fwhm, "Trace"),
+    Channel("center_hz", "Center frequency", "Hz", _sa_set("center_hz"), "Analyzer settings"),
+    Channel("span_hz", "Span", "Hz", _sa_set("span_hz"), "Analyzer settings"),
+    Channel("rbw_hz", "RBW", "Hz", _sa_set("rbw_hz"), "Analyzer settings"),
+    Channel("ref_dbm", "Reference level", "dBm", _sa_set("ref_dbm"), "Analyzer settings"),
+    Channel("ext_ref", "External 10 MHz reference (FREF EXT)", "0/1", lambda d, c, o: d.ext_ref(),
+            "Analyzer settings"),
+]
+
+
+# ---- Rigol MHO5104 oscilloscope (data collection only) ---------------------------------------------------------
+SCOPE_ITEMS = [("vpp", "VPP", "Peak-to-peak", "V"), ("vamp", "vamp", "Amplitude", "V"), ("vmax", "vmax", "Max", "V"),
+               ("vmin", "vmin", "Min", "V"), ("vavg", "vavg", "Mean", "V"), ("vrms", "vrms", "RMS", "V"),
+               ("freq", "frequency", "Frequency", "Hz"), ("period", "period", "Period", "s"),
+               ("duty", "pos_duty", "Duty cycle", "%"), ("rise", "rise_time", "Rise time", "s")]
+
+
+def _scope_meas(item, ch):
+    return lambda d, c, o: d.measure(item, ch)
+
+
+SCOPE = [Channel(f"ch{ch}_{key}", f"CH{ch} {label}", unit, _scope_meas(item, ch), f"CH{ch}",
+                 ch == 1 and key in ("vpp", "freq"))
+         for ch in range(1, 5) for key, item, label, unit in SCOPE_ITEMS]
+
 #: instrument kind → (quantities, its own options: [(key, label, default, kind, extra)])
 CATALOG: Dict[str, Tuple[List[Channel], List[Tuple[str, str, Any, str, Any]]]] = {
     "sliceopl": (OPL, []),
     "ffc100": (FFC, []),
     "slicefpga": (FPGA, [("phase_fmax_hz", "Integrated phase up to", 5e6, "hz", None)]),
     "hp8168": (LASER, []),
+    "hp8563e": (SA, [("sweep_each", "A new sweep for each sample", 1.0, "bool", None),
+                     ("counter_res_hz", "Counter resolution", 10.0, "hz", None)]),
+    "rigol_mho5104": (SCOPE, []),
 }
 
 

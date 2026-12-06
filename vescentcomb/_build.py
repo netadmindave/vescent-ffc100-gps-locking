@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-PATCH = 24          # updated by every patch
+PATCH = 25          # updated by every patch
 
 
 def info() -> dict:

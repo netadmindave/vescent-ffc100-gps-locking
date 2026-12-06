@@ -1,4 +1,4 @@
-# PyInstaller spec: Vescent FFC-100 GPS locking as a portable Windows program (all libraries inside).
+# PyInstaller spec: Vescent Lock Management as a portable Windows program (all libraries inside).
 #
 #   pyinstaller --clean --noconfirm packaging/vescent_comb.spec          → dist/Vescent Lock Management.exe  (one file)
 #   set VC_ONEDIR=1 & pyinstaller --clean --noconfirm packaging/vescent_comb.spec

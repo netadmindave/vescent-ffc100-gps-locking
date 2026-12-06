@@ -1,5 +1,6 @@
 """Vescent Lock Management — FFC-100 comb locked to GPS (OPL #1 f_rep, SLICE-FPGA-II f_ceo) and the HP 8168D laser
-locked to the comb (OPL #2 → Brimrose AOM).
+locked to the comb (OPL #2 → Brimrose AOM). The HP 8563E and the Rigol MHO5104 are
+there for Data collection only.
 
 Scripting::
 
@@ -18,6 +19,8 @@ from .slicefpga import SliceFPGA, discover as discover_fpga
 from .gps_lock import LockParams, LockSequence
 from .autotune import AutoTuner, TuneConfig
 from .hp8168 import HP8168
+from .hp8563e import HP8563E
+from .rigol_mho5104 import RigolMHO5104
 
 SECTION = "COMB LOCK"
 SECTION_LASER = "LASER LOCK"
@@ -156,6 +159,14 @@ def register(api):
                  order=20)                     # fast: the invert hops act on every poll (notebook: 0.25 s)
     api.add_role("laser", "Tunable laser · HP 8168D", ["hp8168"], capabilities=("tunable_laser",), order=21)
     api.add_visa_classifier(_classify_visa)
+    # data collection only: no page, card, pill or reference — connect them in Devices, use them in Data collection
+    api.add_device("hp8563e", HP8563E, "HP 8563E spectrum analyzer")
+    api.add_device("rigol_mho5104", RigolMHO5104, "Rigol MHO5104 oscilloscope")
+    api.add_role("sa", "Spectrum analyzer · HP 8563E (data collection)", ["hp8563e"], capabilities=(),
+                 poll_s=5.0, order=40)               # no capability: nothing but Data collection offers it
+    api.add_role("scope", "Oscilloscope · Rigol MHO5104 (data collection)", ["rigol_mho5104"],
+                 capabilities=(), poll_s=5.0, order=41)
+    api.add_visa_probe("HP 85xx ID?/SER?", _sa_probe, priority=40)
     api.add_page("stability", "Laser stability", "pages.stability:StabilityPage", section=SECTION_LASER,
                  order=19)
     api.add_page("opl2", "SLICE-OPL #2 · laser", "pages.opl2:OPL2Page", role="opl2", section=SECTION_LASER,
@@ -188,7 +199,28 @@ def _classify_visa(idn: str):
     u = (idn or "").upper()
     if "8168" in u:
         return "hp8168"
+    if "8563" in u:
+        return "hp8563e"
+    if "MHO5" in u or ("RIGOL" in u and "MHO" in u):
+        return "rigol_mho5104"
     return None
+
+
+def _sa_probe(inst, res, bus, opts):
+    """The 8563E doesn't answer *IDN?; it answers ID? and SER?."""
+    from vescentcomb.discovery import Found
+    ident = inst.query("ID?").strip()
+    if "85" not in ident:
+        return None
+    serial = ""
+    try:
+        serial = inst.query("SER?").strip()
+    except Exception:
+        try:
+            inst.clear()
+        except Exception:
+            pass
+    return Found("hp8563e", res, bus, model=ident, serial=serial, how="*IDN? timeout → ID?, SER?", raw=ident)
 
 
 def _pill_laser(d, settings):

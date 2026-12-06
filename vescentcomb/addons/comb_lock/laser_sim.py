@@ -1,4 +1,5 @@
-"""Simulator for the laser side: HP 8168D on GPIB2::2, SLICE-OPL #2 on COM11.
+"""Simulator for the laser side: HP 8168D on GPIB2::2, SLICE-OPL #2 on COM11; for data collection only the
+HP 8563E on GPIB0::18 and the Rigol MHO5104 on USB.
 
 OPL #2 behaves like the bench notebook's simulated laser + AOM PLL: lock points every 50 MHz with alternating PLL
 polarity, the PLL output sitting at ``center + (50 MHz × m − ν) / k`` (k = AOM range / rail span). The laser's offset
@@ -147,3 +148,15 @@ def install(world) -> None:
     world.add_rf_line(lambda: [(world.opl2.p["BNTGT"] * 1e6, -30.0)] if world.opl2.locked else
                       ([(world.opl2.p["BNTGT"] * 1e6 + RNG.uniform(-20e6, 20e6), -45.0)]
                        if world.opl2.nu() is not None else []))
+
+    def laser_beat_hz():                                  # the RF beat the analyzer / scope see (None: laser off)
+        o = world.opl2
+        if o.nu() is None:
+            return None
+        return o.p["BNTGT"] * 1e6 + (RNG.normal(0, 3.0) if o.locked else RNG.uniform(-20e6, 20e6))
+    world.laser_beat_hz = laser_beat_hz
+    # data-collection-only instruments
+    from .hp8563e_sim import install as _install_sa      # HP 8563E on GPIB0::18
+    _install_sa(world)
+    from .scope_sim import install as _install_scope     # Rigol MHO5104 on USB
+    _install_scope(world)

@@ -185,3 +185,33 @@ def test_page_all_or_none_then_linked_run(world, tmp_path):
     assert c1.form.isVisible() and c1.role() == "laser" and page.e_rate.value() == 4.0   # settings kept
     win.close()
     _pump(app, 0.3)
+
+
+def test_analyzer_and_scope_in_a_linked_collection(world, tmp_path):
+    from vescentcomb import discovery
+    from vescentcomb_addons.comb_lock.collect import CATALOG, Collection, CollectConfig
+    res = discovery.assign_roles(discovery.scan_all(), {})
+    sa = discovery.open_found(res.assignments["sa"])
+    scope = discovery.open_found(res.assignments["scope"])
+    world.laser_beat_hz = lambda: 30e6 + 2.0
+    items = [("HP 8563E", CollectConfig("sa", "hp8563e", ["peak_hz", "peak_dbm", "counter_hz", "fwhm_hz", "ext_ref"],
+                                        options={"sweep_each": 1.0, "counter_res_hz": 10.0})),
+             ("Rigol", CollectConfig("scope", "rigol_mho5104", ["ch1_vpp", "ch1_freq", "ch2_vrms"]))]
+    assert {c.key for c in CATALOG["hp8563e"][0]} >= {"peak_hz", "counter_hz", "fwhm_hz", "center_hz", "rbw_hz"}
+    assert len(CATALOG["rigol_mho5104"][0]) == 40                       # 10 measurements × 4 channels
+    col = Collection(items, str(tmp_path), "sa scope", interval_s=0.5, duration_s=2.0)
+    col.start()
+    while col.status == "running":
+        col.check_time()
+        for i, d in enumerate((sa, scope)):
+            if col.status == "running" and col.due(i):
+                col.runs[i].busy = True
+                col.taken(i, col.runs[i].sample(d))
+        time.sleep(0.01)
+    assert col.status == "done" and all(r.n >= 4 for r in col.runs)
+    a, b = col.runs
+    assert abs(a.last["counter_hz"] - 30e6) < 20 and a.last["peak_dbm"] > -90 and b.last["ch1_vpp"] > 0
+    rows = list(csv.reader(open(col.path, encoding="utf-8")))
+    assert "sa.counter_hz (Hz)" in rows[0] and "scope.ch1_vpp (V)" in rows[0] and len(rows) >= 5
+    sa.close()
+    scope.close()

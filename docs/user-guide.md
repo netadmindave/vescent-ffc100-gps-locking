@@ -181,6 +181,14 @@ collection**: they all start at the same moment, sample on the same clock and st
    * SLICE-FPGA-II — the f_ceo and optical frequency counters (and whether the reading is new), lock states, DAC0–2,
      external clock, Zynq temperature, f_ceo integrated phase (option: up to which frequency; slow).
    * HP 8168D — wavelength, power (W and dBm), output on.
+   * HP 8563E spectrum analyzer — peak frequency and level (marker), peak frequency from the marker counter
+     (MKFC; option: counter resolution), the peak's −3 dB width from the trace, and its center, span, RBW,
+     reference level and whether it is on the external 10 MHz. Option: a new single sweep for each sample. It uses
+     the analyzer as set on its front panel and stays in single-sweep mode afterwards.
+   * Rigol MHO5104 oscilloscope — for CH1–CH4: peak-to-peak, amplitude, max, min, mean, RMS, frequency, period,
+     duty cycle, rise time (the scope's own measurements, on its current settings).
+   The HP 8563E and the Rigol are only for Data collection: connect them in **Devices** ("Spectrum analyzer ·
+   HP 8563E (data collection)", "Oscilloscope · Rigol MHO5104 (data collection)"); no other page uses them.
    Each card also has *readings averaged per sample* and **Test read**: one sample now, timed. The Collection panel
    then shows the fastest common rate (set by the slowest instrument, allowing for its display polls, which keep the
    watchdogs and invert hops running and so aren't paused) and warns if the chosen rate is faster.
