@@ -168,8 +168,14 @@ class OptionsPanel(QWidget):
         errs = vals.pop("_errors", {}) if isinstance(vals, dict) else {}
         for k, v in vals.items():
             self._show(k, v)
-        n = sum(1 for v in vals.values() if v is None)
+        silent = [self.opts[k].label for k, v in vals.items() if v is None and k in self.opts]
+        n = len(silent)
         self.pill.set(f"read {len(vals)}" + (f" · {n} no reply" if n else ""), "warn" if n else "ok")
+        self.pill.setToolTip(("No reply (not supported or not fitted on this unit): " + ", ".join(silent))
+                             if silent else "")
+        if silent:
+            self.hub.emit_log(self.role.upper(), f"read all settings: {len(vals) - n} read, no reply from "
+                                                 f"{', '.join(silent)} (not supported or not fitted on this unit)")
         for k, e in errs.items():
             if k in self.status:
                 self.status[k].setText("?")
@@ -195,7 +201,8 @@ class OptionsPanel(QWidget):
         if ed is None or o is None:
             return
         self.status[key].setText(mark if v is not None else "?")
-        self.status[key].setToolTip("" if v is not None else "no reply from the instrument")
+        self.status[key].setToolTip("" if v is not None else "no reply from the instrument "
+                                                             "(not supported or not fitted on this unit)")
         if v is None or o.kind == "action":
             return
         ed.blockSignals(True)

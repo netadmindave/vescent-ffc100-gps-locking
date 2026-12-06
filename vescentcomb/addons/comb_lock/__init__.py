@@ -1,4 +1,5 @@
-"""Comb lock module — FFC-100, comb OPL (#1, f_rep → GPS), SLICE-FPGA-II and the GPS lock process.
+"""Vescent Lock Management — FFC-100 comb locked to GPS (OPL #1 f_rep, SLICE-FPGA-II f_ceo) and the HP 8168D laser
+locked to the comb (OPL #2 → Brimrose AOM).
 
 Scripting::
 
@@ -16,8 +17,12 @@ from .sliceopl import SliceOPL
 from .slicefpga import SliceFPGA, discover as discover_fpga
 from .gps_lock import LockParams, LockSequence
 from .autotune import AutoTuner, TuneConfig
+from .hp8168 import HP8168
 
 SECTION = "COMB LOCK"
+SECTION_LASER = "LASER LOCK"
+ENABLED_LASERS = ("hp8168",)          # the laser page and identification follow these (the bench: HP 8168D)
+LASER_MODELS = ("hp8168d",)
 
 
 # ---- discovery ---------------------------------------------------------------------------------
@@ -131,7 +136,7 @@ def register(api):
     api.add_overview_panel("ffc", "overview:FFCCard", order=10)
     api.add_overview_panel("fpga", "overview:FPGACard", order=11)
     api.add_overview_panel("opl1", "overview:OPL1Card", order=12)
-    api.add_overview_panel("comb_trends", "overview:CombTrends", span="wide", order=50)
+    api.add_overview_panel("counter_offset", "overview:CounterOffset", span="wide", order=50)  # no plot
 
     api.add_chain_pill("gps", "GPS 10 MHz", "opl1", _pill_gps, order=10)
     api.add_chain_pill("ffc", "FFC-100", "ffc", _pill_ffc, order=11)
@@ -145,6 +150,25 @@ def register(api):
                       detail=lambda d: f"clock {str(d.get('clock_source') or '?')}"
                                        + (f" · {d['ext_clk_hz'] / 1e6:.6f} MHz" if isinstance(d.get("ext_clk_hz"),
                                                                                              (int, float)) else ""))
+    # ---- laser side: OPL #2 (second SLICE-OPL), HP 8168D ---------------------------------------------
+    api.add_device("hp8168", HP8168, "HP 8168D tunable laser")
+    api.add_role("opl2", "OPL #2 · laser → comb (Brimrose)", ["sliceopl"], capabilities=("opl",), poll_s=0.25,
+                 order=20)                     # fast: the invert hops act on every poll (notebook: 0.25 s)
+    api.add_role("laser", "Tunable laser · HP 8168D", ["hp8168"], capabilities=("tunable_laser",), order=21)
+    api.add_visa_classifier(_classify_visa)
+    api.add_page("stability", "Laser stability", "pages.stability:StabilityPage", section=SECTION_LASER,
+                 order=19)
+    api.add_page("opl2", "SLICE-OPL #2 · laser", "pages.opl2:OPL2Page", role="opl2", section=SECTION_LASER,
+                 order=20)
+    api.add_page("laser", "Tunable laser · HP 8168D", "pages.laser:LaserPage", role="laser",
+                 section=SECTION_LASER, order=21)
+    api.add_page("collect", "Data collection", "pages.collect:CollectPage", section="DATA", order=40)
+    api.add_overview_panel("opl2", "overview:OPL2Card", order=20)
+    api.add_overview_panel("laser", "overview:LaserCard", order=21)
+    api.add_chain_pill("laser", "Laser → comb · OPL #2", "opl2", _pill_laser, order=20)
+    api.add_reference("opl2", "REF IN (GPS 10 MHz)", "always", status=_ref_ok,
+                      detail=lambda d: f"READREF? {_ref_text(d)}", note="reference measured by the OPL")
+    api.on_connect("hp8168", _apply_grid)
     api.add_sim("sim:install")
 
 
@@ -157,3 +181,34 @@ def _ref_text(d):
     from vescentcomb.core.units import eng
     r = d.get("reference")
     return eng(r * 1e6, "Hz", 9) if isinstance(r, (int, float)) else "—"
+
+
+# ---- laser side helpers --------------------------------------------------------------------------------
+def _classify_visa(idn: str):
+    u = (idn or "").upper()
+    if "8168" in u:
+        return "hp8168"
+    return None
+
+
+def _pill_laser(d, settings):
+    """Locked = servo on and |error| inside the OPL's lock range, PLL output off its rails."""
+    if not d.get("servo_on"):
+        return "servo off", "idle"
+    err, rng = d.get("error_v"), d.get("lock_range")
+    lo, hi, out = d.get("pll_min"), d.get("pll_max"), d.get("pll_out_v")
+    if isinstance(err, float) and isinstance(rng, float) and abs(err) >= rng:
+        return "servo on · not locked", "warn"
+    if all(isinstance(x, float) for x in (lo, hi, out)) and hi > lo:
+        m = 0.05 * (hi - lo)
+        if not lo + m < out < hi - m:
+            return "PLL near a rail", "warn"
+    return "locked", "ok"
+
+
+def _apply_grid(dev, settings):
+    """Tuning step chosen on the Laser page (8168E: 10 pm by default, 1 pm per the manual)."""
+    key = "hp8168e" if getattr(dev, "model", "") == "8168E" else "hp8168d"
+    g = settings.get(f"ui.laser.grid_nm.{key}") if settings is not None else None
+    if g:
+        dev.grid_nm = float(g)

@@ -76,6 +76,30 @@ def saved_found(role: str, s: dict):
     return f
 
 
+
+def _open_identify(f):
+    """Open a saved device and ask who it is. A VISA instrument (USB-TMC / GPIB / LAN) gets one more try
+    after 1 s on a fresh session: a session left mid-transfer by the last run often fails only the first
+    open (on Keysight/IVI VISA it can show as VI_ERROR_NCIC)."""
+    visa = "::" in (f.address or "")
+    for attempt in range(2 if visa else 1):
+        dev = None
+        try:
+            dev = discovery.open_found(f)
+            return dev, dev.identify()
+        except Exception as e:
+            from ..core import claims
+            if isinstance(e, claims.InUse):                # held by another app: don't retry, don't touch it
+                raise
+            if dev is not None:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+            if attempt == (1 if visa else 0):
+                raise
+            time.sleep(1.0)
+
 class MainWindow(QMainWindow):
     def __init__(self, settings, simulated: bool = False):
         super().__init__()
@@ -91,7 +115,7 @@ class MainWindow(QMainWindow):
         self.log_window = None
         from ..datafile import set_provider
         set_provider(self.metadata)
-        self.setWindowTitle("Vescent Comb Control" + ("  [SIMULATED]" if simulated else ""))
+        self.setWindowTitle("Vescent Lock Management" + ("  [SIMULATED]" if simulated else ""))
         W.CONFIRM["on"] = bool(settings.get("ui.confirmations", False))
         self._build_menu()
         root = QWidget()
@@ -188,7 +212,25 @@ class MainWindow(QMainWindow):
         m.addAction("Change data folder…", self.change_data_folder)
         m.addAction("Open settings folder", lambda: self._open_path(os.path.dirname(self.settings.path)))
         m = mb.addMenu("Help")
+        m.addAction("Manual", self.show_manual)
+        m.addAction("Diagnostics…", self.show_diagnostics)
         m.addAction("Settings file location", lambda: W.notice(self, "Settings", f"Auto-saved to:\n{self.settings.path}"))
+        m.addSeparator()
+        m.addAction("About", self.show_about)
+
+    def show_manual(self):
+        from .help import ManualDialog
+        self._manual = ManualDialog(self)
+        self._manual.show()
+
+    def show_diagnostics(self):
+        from .help import DiagnosticsDialog
+        self._diag = DiagnosticsDialog(self.hub, self)
+        self._diag.show()
+
+    def show_about(self):
+        from .help import AboutDialog
+        AboutDialog(self).exec()
 
     def _build_topbar(self):
         bar = QFrame()
@@ -328,8 +370,7 @@ class MainWindow(QMainWindow):
                 f = saved_found(role, s)
                 dev = None
                 try:
-                    dev = discovery.open_found(f)
-                    ident = dev.identify()
+                    dev, ident = _open_identify(f)
                     if f.bus == "USB serial" and s.get("serial") and ident.serial and ident.serial != s["serial"]:
                         raise RuntimeError(f"{f.address} now answers as SN {ident.serial}, expected {s['serial']}")
                     ok[role] = (f, dev)
@@ -349,7 +390,8 @@ class MainWindow(QMainWindow):
             self.connect_found({role: f for role, (f, _) in ok.items()}, None, remember=False,
                                opened={role: dev for role, (_, dev) in ok.items()})
         for role, (f, err) in failed.items():
-            self.hub.emit_log(role.upper(), f"saved device not answering at {f.address}: {err}")
+            self.hub.emit_log(role.upper(), (f"{f.address} is {err}" if err.startswith("in use by")
+                                             else f"saved device not answering at {f.address}: {err}"))
         if failed:
             self.open_finder(failed={role: err for role, (_, err) in failed.items()})
 
@@ -486,6 +528,24 @@ class MainWindow(QMainWindow):
         """Connect one role now (the device finder's per-device Connect button). ``after``: an Event to
         wait for first (the previous connection closing), waited for in the background."""
         self.connect_found({role: f}, None, remember=True, only=True, on_done=on_done, after=after)
+
+    def reconnect_role(self, role) -> bool:
+        """The Reconnect button on a device's page: close the connection and open it again at the same address
+        (the one in use, else the saved one). The instrument itself is not changed. Nothing known → the device
+        finder opens. Returns False if there was nothing to reconnect to."""
+        f = self.hub.found.get(role)
+        if f is None:
+            s = (self.settings.get("roles", {}) or {}).get(role)
+            if isinstance(s, dict) and s.get("address") and s.get("kind") in REGISTRY.drivers:
+                f = saved_found(role, s)
+        if f is None:
+            self.hub.emit_log(role.upper(), "no saved device to reconnect to; pick one in Devices")
+            self.open_finder()
+            return False
+        ev = self.disconnect_role(role) if self.hub.has(role) else None
+        self.hub.emit_log(role.upper(), f"reconnecting to {f.address}…")
+        self.connect_role(role, f, after=ev)
+        return True
 
     def disconnect_role(self, role):
         """Close one role without touching the instrument; returns an Event set when it's closed."""
@@ -674,7 +734,7 @@ class MainWindow(QMainWindow):
         """Close and leave every instrument exactly as it is (outputs, locks, servos). The next start
         reconnects to the saved devices without changing them."""
         if not getattr(self, "_restarting", False) and not W.confirm(
-                self, "Quit", "Close Vescent Comb Control? Every instrument is left as it is.", "Quit"):
+                self, "Quit", "Close Vescent Lock Management? Every instrument is left as it is.", "Quit"):
             e.ignore()
             return
         self.settings.set("ui.main.geometry", bytes(self.saveGeometry().toHex()).decode())
@@ -682,6 +742,11 @@ class MainWindow(QMainWindow):
             open_ = w.isVisible()
             w.close()
             self.settings.set(f"ui.windows.{key}.open", open_)
+        for page in list(getattr(self, "pages", {}).values()):
+            try:
+                getattr(page, "on_app_close", lambda: None)()          # e.g. write buffered data to disk
+            except Exception:
+                pass
         self.hub.close_all(safe=False)
         if self.log_window is not None:
             self.log_window.close()

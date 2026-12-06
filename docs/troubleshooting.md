@@ -23,5 +23,5 @@ you know what it reads when locked.
 
 **Re-selecting the FPGA's external clock.** Doesn't unlock f_ceo (fixed); if it ever does, report it with the log.
 
-**The comb status file.** `comb_status.json` next to the settings file is rewritten about once a second; Laser
-Lock reads it. If Laser Lock says the comb app isn't running, check this file's time stamp.
+**The comb status file.** `comb_status.json` next to the settings file is rewritten about once a second; other
+programs may read it (the laser lock is now inside this app and doesn't need it).

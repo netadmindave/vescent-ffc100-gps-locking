@@ -232,8 +232,19 @@ def vbox(*items, spacing: int = 10, margins=(0, 0, 0, 0)) -> QVBoxLayout:
     return v
 
 
+def user_editing(w: QWidget) -> bool:
+    """True while the user is typing in ``w``: it has the keyboard focus and holds typed, not yet entered
+    text. Live updates from the instruments skip such a box until Enter is pressed or focus leaves,
+    so what is being typed isn't overwritten by the next poll."""
+    le = w if isinstance(w, QLineEdit) else getattr(w, "lineEdit", lambda: None)()
+    if le is None or not (w.hasFocus() or le.hasFocus()):
+        return False
+    return le.isModified()
+
+
 class EngEdit(QLineEdit):
-    """Number entry that accepts SI suffixes (20n, 1.5u, 2e-6) and shows engineering notation."""
+    """Number entry that accepts SI suffixes (20n, 1.5u, 2e-6) and shows engineering notation.
+    ``setValue`` from a live update doesn't overwrite text the user is typing (see ``user_editing``)."""
     _SI = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9}
 
     def __init__(self, value: float = 0.0, unit: str = ""):
@@ -244,6 +255,7 @@ class EngEdit(QLineEdit):
         self.editingFinished.connect(self._parse)
 
     def _parse(self):
+        self.setModified(False)                  # entered: the text is the value now, live updates may resume
         t = self.text().strip().replace(self.unit, "").strip() if self.unit else self.text().strip()
         mult = 1.0
         if t and t[-1] in self._SI and not t[-1].isdigit():
@@ -261,6 +273,8 @@ class EngEdit(QLineEdit):
 
     def setValue(self, v: float):
         from ..core.units import eng
+        if user_editing(self):
+            return
         self._v = float(v)
         self.setText(eng(self._v, self.unit, 6))
 
@@ -269,13 +283,39 @@ class NumEdit(EngEdit):
     """Plain number entry (no SI prefix on display) for dB, ratios, counts … Shows up to 7 significant digits."""
 
     def setValue(self, v: float):
+        if user_editing(self):
+            return
         self._v = float(v)
         self.setText(f"{self._v:.7g} {self.unit}".strip())
 
 
+class _LiveSpin:
+    """Spin box whose ``setValue`` (live updates) leaves the box alone while the user is typing in it."""
+
+    def _live_init(self):
+        self.lineEdit().editingFinished.connect(lambda: self.lineEdit().setModified(False))
+
+    def setValue(self, v):
+        if user_editing(self):
+            return
+        super().setValue(v)
+
+
+class LiveDoubleSpinBox(_LiveSpin, QDoubleSpinBox):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._live_init()
+
+
+class LiveSpinBox(_LiveSpin, QSpinBox):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._live_init()
+
+
 def dspin(value: float = 0.0, lo: float = -1e12, hi: float = 1e12, decimals: int = 4,
           step: float = 0.1, suffix: str = "") -> QDoubleSpinBox:
-    s = QDoubleSpinBox()
+    s = LiveDoubleSpinBox()
     s.setRange(lo, hi)
     s.setDecimals(decimals)
     s.setSingleStep(step)
@@ -288,7 +328,7 @@ def dspin(value: float = 0.0, lo: float = -1e12, hi: float = 1e12, decimals: int
 
 
 def ispin(value: int = 0, lo: int = 0, hi: int = 10**9, suffix: str = "") -> QSpinBox:
-    s = QSpinBox()
+    s = LiveSpinBox()
     s.setRange(lo, hi)
     s.setValue(value)
     s.setKeyboardTracking(False)

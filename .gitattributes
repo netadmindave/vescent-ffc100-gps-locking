@@ -1,0 +1,8 @@
+# Windows batch files must keep CRLF line endings (with LF, cmd can misread labels / goto)
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+# everything else: normalised to LF in the repository
+*       text=auto
+*.ico   binary
+*.png   binary
+*.bit   binary

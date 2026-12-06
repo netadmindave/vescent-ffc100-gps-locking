@@ -316,6 +316,9 @@ class LockSequencePage(Page):
                           pzt_max_v=self.e_pzhi.value(), relock_tries=self.e_rtry.value(),
                           relock_wait_s=self.e_rwait.value(), dac0_max_frac=self.e_dac0.value() / 100.0,
                           check_pzt=self.ck_pzt.isChecked(),
+                          opl1_check_range=self.settings.get("ui.wd.opl1_check_range", True),
+                          opl1_rail_margin_frac=float(self.settings.get("ui.wd.opl1_rail_pct", 5.0)) / 100.0,
+                          dac0_near_frac=float(self.settings.get("ui.wd.dac0_near_pct", 80.0)) / 100.0,
                           ask_before_fpga_write=self.ck_ask.isChecked(),
                           dry_run=self.ck_dry.isChecked())
 
@@ -437,6 +440,14 @@ class LockSequencePage(Page):
         p.add(W.hbox(W.field("Check every", self.wd_period), W.field("Act when a problem lasts", self.wd_lost),
                      W.field("At most, relocks per hour", self.wd_max), None))
         p.add(W.hbox(W.label("Watch:", "lbl"), self.wd_fceo, self.wd_opl1, self.wd_slow, self.wd_dac0, None))
+        self.wd_range = W.bind(settings, f"{k}.opl1_check_range",
+                               QCheckBox("OPL #1 error inside its lock range"), True)
+        self.wd_rail = W.bind(settings, f"{k}.opl1_rail_pct", W.dspin(5.0, 0.0, 40.0, 1, 1.0, "% of range"), 5.0)
+        self.wd_dnear = W.bind(settings, f"{k}.dac0_near_pct", W.dspin(80.0, 20.0, 99.0, 0, 5.0, "% of range"), 80.0)
+        p.add(W.hbox(self.wd_range, W.field("OPL #1 PLL output near a rail within", self.wd_rail),
+                     W.field("OSC MOD (DAC0) close to a rail at", self.wd_dnear), None))
+        p.add(W.label("Slow servo off while every lock is fine (the FFC drops it after a momentary lock loss): "
+                      "the watchdog just turns it back on, no relock.", "hint", wrap=True))
         self.l_wd = W.label("", "lbl")
         p.add(self.l_wd)
         p.add(W.label("Thresholds (f_ceo phase limit, DAC0 range) are the lock parameters below. Changes apply "

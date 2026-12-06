@@ -43,6 +43,8 @@ class DeviceWorker(QObject):
         self.poll_enabled = True
         self.last: Dict[str, Any] = {}
         self.last_ok = 0.0
+        self.poll_ms = 0.0                   # Help → Diagnostics: average poll time (exponential), polls done
+        self.poll_n = 0
         self._q: "queue.Queue" = queue.Queue()
         self._running = True
         self._done.connect(self._deliver)
@@ -75,6 +77,8 @@ class DeviceWorker(QObject):
                 dev.close()
             except Exception:
                 pass
+            from ..core import claims
+            claims.release(getattr(dev, "address", None) or "")
             done.set()
 
         self._q.put((_shutdown, None, None))
@@ -152,7 +156,11 @@ class DeviceWorker(QObject):
                     next_poll = time.time() + self.poll_s
                     continue
                 try:
+                    t_poll = time.perf_counter()
                     data = self.device.poll()
+                    ms = (time.perf_counter() - t_poll) * 1e3
+                    self.poll_ms = ms if not self.poll_n else 0.95 * self.poll_ms + 0.05 * ms
+                    self.poll_n += 1
                     self.last = data
                     self.last_ok = time.time()
                     ok = True

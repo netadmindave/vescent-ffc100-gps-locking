@@ -4,7 +4,7 @@ A phase-locked beat is a coherent carrier: its FWHM on an analyzer is just the
 RBW, so the tuner scores what the loop actually changes instead:
 
 * ``phase_scope``   — integrated residual phase from a scope capture (rad, lower better)
-* ``pedestal_sa``   — carrier-to-pedestal ratio on the 8563E (dB, higher better)
+* ``pedestal_sa``   — carrier-to-pedestal ratio on a spectrum analyzer (dB, higher better; not offered here)
 * ``bump_sa``       — servo-bump height relative to carrier (dB, lower better)
 * ``adev_counter``  — Allan deviation of the OPL counter at τ0 (lower better)
 

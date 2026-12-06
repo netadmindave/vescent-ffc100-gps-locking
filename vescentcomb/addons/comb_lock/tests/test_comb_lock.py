@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -236,3 +237,46 @@ def test_slow_servo_is_re_engaged_when_the_flag_already_reads_on(bench):
     assert seq.run(), {k: (st.status, st.detail) for k, st in seq.steps.items()}
     ffc.set_slow_servo = orig
     assert calls[-2:] == [False, True] and "re-engaged" in seq.steps["slow_servo"].detail
+
+
+def test_watchdog_opl1_range_rail_and_osc_mod_checks(bench):
+    from vescentcomb_addons.comb_lock import LockSequence
+    from vescentcomb_addons.comb_lock.gps_lock import LockParams, lock_problems
+    seq = LockSequence(bench.devices, _fast(), fpga_profile=PROFILE, ask=lambda q, rows=None: True)
+    assert seq.run()
+    want = {"fceo": True, "opl1": True, "slow": True}
+    p = LockParams()
+    assert lock_problems(bench.devices, p, want) == []                      # locked: nothing wrong
+    opl1 = bench.devices["opl1"]
+    model = bench.world.opl1 if hasattr(bench, "world") else None
+    orig = opl1.read_voltage
+    opl1.read_voltage = lambda ch: 9.8 if ch == "pll_out" else orig(ch)     # PLL near the upper rail (0–10 V)
+    msgs = [m for _, m in lock_problems(bench.devices, p, want)]
+    assert any("close to the upper rail" in m for m in msgs), msgs
+    opl1.read_voltage = lambda ch: 0.5 if ch == "error" else orig(ch)        # error outside LOCKRNG 0.1 V
+    msgs = [m for _, m in lock_problems(bench.devices, p, want)]
+    assert any("outside the lock range" in m for m in msgs), msgs
+    opl1.read_voltage = orig
+    fpga = bench.devices["fpga"]
+    o = fpga.dac_position
+    fpga.dac_position = lambda ch=0: {"v": 8.5, "off_center": 0.85}
+    assert any("OSC MOD (DAC0) close to a rail" in m for _, m in lock_problems(bench.devices, p, want))
+    fpga.dac_position = o
+
+
+def test_watchdog_turns_the_slow_servo_back_on_without_a_relock(bench):
+    from vescentcomb_addons.comb_lock import LockSequence
+    from vescentcomb_addons.comb_lock.gps_lock import LockWatchdog
+    assert LockSequence(bench.devices, _fast(), fpga_profile=PROFILE, ask=lambda q, rows=None: True).run()
+    ffc = bench.devices["ffc"]
+    ffc.set_slow_servo(False)                                  # dropped overnight, everything else locked
+    runs, logs = [], []
+    wd = LockWatchdog(bench.devices, lambda: _fast(), lambda: runs.append(1) or True, on_log=logs.append,
+                      period_s=0.2, lost_s=0.5)
+    wd.start()
+    t = time.time()
+    while time.time() - t < 8 and not any("turned it back on" in m for m in logs):
+        time.sleep(0.1)
+    wd.stop()
+    assert ffc.slow_servo_on() and runs == [], (logs, runs)   # back on, and no relock was run
+    assert any("turned it back on" in m for m in logs), logs

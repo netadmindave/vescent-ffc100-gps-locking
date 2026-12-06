@@ -17,11 +17,13 @@ class OverviewPage(Page):
         buttons = []
         if any(p.key == "combseq" for p in REGISTRY.pages):
             buttons.append(W.button("Comb lock sequence", "primary", lambda: main and main.show_page("combseq")))
-        if any(p.key == "laserlock" for p in REGISTRY.pages):
-            buttons.append(W.button("Laser lock", slot=lambda: main and main.show_page("laserlock")))
+        if any(p.key == "opl2" for p in REGISTRY.pages):
+            buttons.append(W.button("Laser lock · OPL #2", slot=lambda: main and main.show_page("opl2")))
+        if any(p.key == "stability" for p in REGISTRY.pages):
+            buttons.append(W.button("Laser stability", slot=lambda: main and main.show_page("stability")))
         mods = [a.name for a in REGISTRY.addons.values() if a.type == "module"]
         n_tools = sum(1 for a in REGISTRY.addons.values() if a.type != "module")
-        self.header("Overview", "FFC-100 · GPS OPL #1 · SLICE-FPGA-II at a glance", buttons=buttons)
+        self.header("Overview", "Comb (FFC-100 · OPL #1 · SLICE-FPGA-II) and laser (OPL #2 · HP 8168D) at a glance", buttons=buttons)
         self.sub.setWordWrap(True)
         if not REGISTRY.addons:
             self.v.addWidget(W.label("No add-ons are enabled. Settings → Add-ons… lists the modules and tools found "
@@ -33,11 +35,12 @@ class OverviewPage(Page):
             g = QGridLayout()
             g.setSpacing(14)
             self.v.addLayout(g)
+            cols = min(len(cards), 5)                   # compact: the comb and laser cards in one row
             for i, spec in enumerate(cards):
                 w = self._make(spec)
                 if w is not None:
-                    g.addWidget(w, i // 3, i % 3)
-            for c in range(3):
+                    g.addWidget(w, i // cols, i % cols)
+            for c in range(cols):
                 g.setColumnStretch(c, 1)
         for spec in sorted((s for s in REGISTRY.overview if s.label != "card"), key=lambda s: s.order):
             w = self._make(spec)
