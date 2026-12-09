@@ -5,6 +5,9 @@ on:
   push:
     tags: ["v*"]              # e.g. v0.1.2 -> also attached to the GitHub release
 
+permissions:
+  contents: write          # needed to attach the exe to a GitHub release
+
 jobs:
   windows:
     runs-on: windows-latest
