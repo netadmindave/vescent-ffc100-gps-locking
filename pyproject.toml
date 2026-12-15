@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "vescentcomb"
 version = "0.1.0"
 description = "Vescent Lock Management: FFC-100 comb locked to GPS (OPL #1, SLICE-FPGA-II) and a tunable laser locked to the comb (OPL #2, HP 8168D)"
+license = {text = "BSD-3-Clause"}
+authors = [{name = "Dave Smith"}]
 requires-python = ">=3.9"
 dependencies = [
     "numpy",
