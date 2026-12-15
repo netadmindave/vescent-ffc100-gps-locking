@@ -18,9 +18,14 @@ class OverviewPanel(W.Panel):
         super().__init__(title, right)
         self.hub, self.settings, self.main = hub, settings, main
         hub.polled.connect(self.on_poll)
+        hub.lost.connect(self.on_lost)
         hub.devices_changed.connect(self.on_devices_changed)
 
     def on_poll(self, role: str, d: Dict[str, Any]) -> None:
+        pass
+
+    def on_lost(self, role: str, why: str) -> None:
+        """``role`` dropped out (not connected / reconnecting / no reply): stop showing its values as current."""
         pass
 
     def on_devices_changed(self) -> None:
@@ -55,6 +60,13 @@ class RoleCard(OverviewPanel):
             self.pill.set("not connected", "idle")
             for r, _ in self.reads.values():
                 r.set(None)
+
+    def on_lost(self, role, why):
+        if role != self.ROLE:
+            return
+        self.pill.set("not connected" if why == "not connected" else f"unknown · {why}", "idle")
+        for r, _ in self.reads.values():
+            r.set(None)
 
     def on_poll(self, role, d):
         if role != self.ROLE:

@@ -29,14 +29,15 @@ class StatusWriter:
         h = self.hub
         ffc, o1, fp = h.last("ffc"), h.last("opl1"), h.last("fpga")
         have = {r: h.has(r) for r in ("ffc", "opl1", "fpga")}
+        live = {r: h.available(r) for r in have}          # connected and answering: its values are current
         beat = _num(o1.get("beatnote"))
-        frep_ok = bool(have["opl1"] and o1.get("servo_on") and beat is not None and beat > 1)
-        ceo_ok = bool(fp.get("ceo_locked")) if have["fpga"] else None
-        ml = bool(ffc.get("mode_locked")) if have["ffc"] else None
+        frep_ok = bool(o1.get("servo_on") and beat is not None and beat > 1) if live["opl1"] else None
+        ceo_ok = bool(fp.get("ceo_locked")) if live["fpga"] else None
+        ml = bool(ffc.get("mode_locked")) if live["ffc"] else None
         return {
             "app": "vescentcomb", "version": __version__, "t": time.time(),
             "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "connected": have,
+            "connected": have, "available": live,
             "ffc": {"mode_locked": ml, "slow_servo_on": ffc.get("slow_servo_on"), "state": ffc.get("state")},
             "opl1": {"servo_on": o1.get("servo_on"), "beatnote_mhz": beat,
                      "target_beatnote_mhz": _num(o1.get("target_beatnote")),
@@ -44,7 +45,7 @@ class StatusWriter:
             "fpga": {"ceo_locked": ceo_ok, "ceo_ref_hz": _num(fp.get("ceo_ref_hz")),
                      "ceo_phase_rad": _num(fp.get("ceo_phase_rad")), "ceo_err_hz": _num(fp.get("ceo_err_hz")),
                      "dac0_off_center": _num(fp.get("dac0_off_center"))},
-            "comb_locked": bool(ml and frep_ok and (ceo_ok is not False)),
+            "comb_locked": (None if None in (ml, frep_ok) else bool(ml and frep_ok and (ceo_ok is not False))),
         }
 
     def write(self):

@@ -41,6 +41,9 @@ class SliceOPL(Device):
 
     # ---- low level ---------------------------------------------------------------
     def query(self, cmd: str) -> str:
+        c = cmd.strip().upper()
+        if c.endswith("?") or c.startswith("READ"):          # one-value replies: return at the line end
+            return self.line.query_line(cmd)
         return self.line.query(cmd)
 
     def command(self, cmd: str) -> str:

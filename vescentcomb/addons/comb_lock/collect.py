@@ -56,8 +56,18 @@ def _opl_volt(name):
     return lambda d, c, o: d.read_voltage(name)
 
 
+def _lock_range(d):
+    """LOCKRNG? at most every 10 s during a collection (it only changes when someone sets it): one query less
+    per sample."""
+    v, t = getattr(d, "_collect_lockrng", (None, 0.0))
+    if v is None or time.time() - t > 10.0:
+        v = d.get_lock_range()
+        d._collect_lockrng = (v, time.time())
+    return v
+
+
 def _opl_locked(d, c, o):
-    rng = _cached(c, "lockrng", d.get_lock_range)
+    rng = _cached(c, "lockrng", lambda: _lock_range(d))
     err = _cached(c, "err", lambda: d.read_voltage("error"))
     servo = _cached(c, "servo", d.servo_on)
     return bool(servo and isinstance(err, float) and isinstance(rng, float) and abs(err) < rng)
@@ -70,7 +80,8 @@ OPL = [
             "Voltages (READVOLT)", True),
     Channel("error_8x_v", "Error ×8", "V", _opl_volt("error_8x"), "Voltages (READVOLT)"),
     Channel("integrator_v", "Integrator", "V", _opl_volt("integrator"), "Voltages (READVOLT)"),
-    Channel("pll_out_v", "PLL output", "V", _opl_volt("pll_out"), "Voltages (READVOLT)", True),
+    Channel("pll_out_v", "PLL output", "V", lambda d, c, o: _cached(c, "pll_out", lambda: d.read_voltage("pll_out")),
+            "Voltages (READVOLT)", True),
     Channel("aux_out_v", "AUX output", "V", _opl_volt("aux_out"), "Voltages (READVOLT)"),
     Channel("vga_in_v", "VGA in", "V", _opl_volt("vga_in"), "Voltages (READVOLT)"),
     Channel("vga_out_v", "VGA out", "V", _opl_volt("vga_out"), "Voltages (READVOLT)"),
@@ -229,6 +240,16 @@ CATALOG: Dict[str, Tuple[List[Channel], List[Tuple[str, str, Any, str, Any]]]] =
 }
 
 
+#: kind → the quick values its display poll reads [(poll key, fn(dev, cache))], shared with the quantities'
+#: cache. While a fast collection runs on such an instrument its own polls slow down (one full poll every
+#: few seconds) and each sample carries these values to the screen, so the two don't queue behind each other.
+LIVE: Dict[str, List[Tuple[str, Callable]]] = {
+    "sliceopl": [("servo_on", lambda d, c: _cached(c, "servo", d.servo_on)),
+                 ("error_v", lambda d, c: _cached(c, "err", lambda: d.read_voltage("error"))),
+                 ("pll_out_v", lambda d, c: _cached(c, "pll_out", lambda: d.read_voltage("pll_out")))],
+}
+
+
 def channels_for(kind: str) -> List[Channel]:
     return CATALOG.get(kind, ([], []))[0]
 
@@ -245,6 +266,7 @@ class CollectConfig:
     channels: List[str] = field(default_factory=list)
     average_n: int = 1                # readings averaged into one sample
     options: Dict[str, Any] = field(default_factory=dict)
+    interval_s: float = 0.0           # this instrument's own sample interval; 0 = the collection's rate
 
 
 class InstrumentRun:
@@ -262,17 +284,27 @@ class InstrumentRun:
         self.last: Dict[str, Any] = {}
         self.last_read_s: Optional[float] = None
         self.detail = ""
+        self.interval_s = 0.0          # set by the collection (own rate or the collection's)
+        self.group = 0                 # which file (instruments at the same rate share one)
+        self.live: Dict[str, Any] = {}  # values for the displays, read with each sample (see LIVE)
 
     def sample(self, dev) -> Dict[str, Any]:
-        """Read the chosen quantities (averaged); runs on the instrument's worker thread."""
-        return read_sample(dev, self.chans, self.cfg.average_n, self.cfg.options)
+        """Read the chosen quantities (averaged); runs on the instrument's worker thread. For an instrument
+        whose display polls are paused during a fast collection, the poll's quick values are read too (shared
+        with the quantities: no extra query when they are recorded) so the screen and watchdogs stay live."""
+        live = LIVE.get(self.cfg.kind) if self.feeds_display else None
+        res = read_sample(dev, self.chans, self.cfg.average_n, self.cfg.options, live=live)
+        return res
+
+    feeds_display = False
 
 
 def read_sample(dev, chans: List[Channel], average_n: int = 1, options: Optional[Dict[str, Any]] = None,
-                clock: Callable[[], float] = time.time) -> Dict[str, Any]:
+                clock: Callable[[], float] = time.time, live=None) -> Dict[str, Any]:
     n = max(1, int(average_n))
     sums: Dict[str, List[Any]] = {c.key: [] for c in chans}
     t0 = clock()
+    shown: Dict[str, Any] = {}
     for _ in range(n):
         cache: Dict[str, Any] = {}
         for c in chans:
@@ -281,6 +313,12 @@ def read_sample(dev, chans: List[Channel], average_n: int = 1, options: Optional
             except Exception:                            # one quantity failing doesn't lose the others
                 v = NAN
             sums[c.key].append(v)
+    if live:                                             # the display's quick values (last reading's cache)
+        for key, fn in live:
+            try:
+                shown[key] = fn(dev, cache)
+            except Exception:
+                pass
     t1 = clock()
     vals = {}
     for k, xs in sums.items():
@@ -288,7 +326,13 @@ def read_sample(dev, chans: List[Channel], average_n: int = 1, options: Optional
         vals[k] = (sum(fx) / len(fx)) if fx else NAN
     if chans and all(not (isinstance(v, float) and math.isfinite(v)) for v in vals.values()):
         raise RuntimeError("no quantity could be read")
-    return {"t": (t0 + t1) / 2, "read_s": t1 - t0, "values": vals}
+    return {"t": (t0 + t1) / 2, "read_s": t1 - t0, "values": vals, "live": shown}
+
+
+def _rate_tag(interval_s: float) -> str:
+    """File-name tag for a rate: 2.5Hz, 10Hz, 0.2Hz → "2.5Hz" …"""
+    hz = 1.0 / interval_s
+    return (f"{hz:.4g}".replace(".", "p") if hz < 1000 else f"{hz / 1e3:.4g}k".replace(".", "p")) + "Hz"
 
 
 def check_ready(items: List[Tuple[str, CollectConfig]], connected: Callable[[str], bool]) -> List[str]:
@@ -312,8 +356,24 @@ def check_ready(items: List[Tuple[str, CollectConfig]], connected: Callable[[str
 
 
 # ---- the linked collection ------------------------------------------------------------------------------------
+class _File:
+    """The instruments sampled at one rate: one CSV, one row per slot of that rate."""
+
+    def __init__(self, interval_s: float, runs: List[int]):
+        self.interval_s, self.runs = interval_s, runs
+        self.path = ""
+        self.fh = self.w = None
+        self.pending: Dict[int, Dict[int, Dict[str, Any]]] = {}
+        self.written_to = 0
+        self.rows = 0
+
+
 class Collection:
-    """Status: ready → running → done / stopped / error."""
+    """Status: ready → running → done / stopped / error.
+
+    Linked: every instrument starts on the same clock (t_start) and the collection stops together. Each instrument
+    has its own sample interval (its own rate or the collection's); instruments at the same rate share one CSV with
+    one row per slot (``<name>_<start>.csv`` when all share one rate, else ``<name>_<start>_<rate>.csv`` per rate)."""
 
     ERRORS_IN_ROW_STOP = 5
 
@@ -322,26 +382,42 @@ class Collection:
         self.runs = [InstrumentRun(c, label) for label, c in items]
         self.folder, self.name, self.clock = folder, name, clock
         self.interval_s, self.duration_s = float(interval_s), float(duration_s)
+        for r in self.runs:
+            r.interval_s = float(r.cfg.interval_s) if r.cfg.interval_s and r.cfg.interval_s > 0 else self.interval_s
+        rates: List[float] = []
+        for r in self.runs:
+            match = next((i for i, x in enumerate(rates) if abs(x - r.interval_s) <= 1e-9 * max(x, 1e-9)), None)
+            if match is None:
+                rates.append(r.interval_s)
+                match = len(rates) - 1
+            r.group = match
+        self.files = [_File(iv, [i for i, r in enumerate(self.runs) if r.group == g]) for g, iv in enumerate(rates)]
         self.status, self.detail = "ready", ""
         self.t_start: Optional[float] = None
         self.t_end: Optional[float] = None
-        self.rows = 0
         self.path = self.settings_path = ""
-        self._fh = self._w = None
-        self._pending: Dict[int, Dict[int, Dict[str, Any]]] = {}
-        self._written_to = 0             # slots below this are in the file
         self._t_flush = 0.0
         self._snapshots: Dict[str, Any] = {}
 
-    def planned_slots(self) -> Optional[int]:
-        return int(math.floor(self.duration_s / self.interval_s + 1e-9)) + 1 if self.duration_s > 0 else None
+    @property
+    def rows(self) -> int:
+        return sum(f.rows for f in self.files)
+
+    @property
+    def paths(self) -> List[str]:
+        return [f.path for f in self.files if f.path]
+
+    def planned_slots(self, i: Optional[int] = None) -> Optional[int]:
+        """Samples planned for instrument ``i`` (None = at the collection's rate); None = until stopped."""
+        iv = self.runs[i].interval_s if i is not None else self.interval_s
+        return int(math.floor(self.duration_s / iv + 1e-9)) + 1 if self.duration_s > 0 else None
 
     # ---- lifecycle ------------------------------------------------------------------------------------------
     def start(self, snapshots: Optional[Dict[str, Any]] = None, t0: Optional[float] = None) -> None:
         why = check_ready([(r.label, r.cfg) for r in self.runs], lambda role: True)
         if why:
             raise ValueError("; ".join(why))
-        if self.interval_s <= 0:
+        if self.interval_s <= 0 or any(r.interval_s <= 0 for r in self.runs):
             raise ValueError("the sample rate must be above 0")
         os.makedirs(self.folder, exist_ok=True)
         now = self.clock()
@@ -349,17 +425,21 @@ class Collection:
         stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(self.t_start))
         base = "_".join(x for x in (self.name.strip().replace(" ", "_"), stamp) if x)
         base = "".join(ch for ch in base if ch.isalnum() or ch in "._-") or "collection"
-        self.path = os.path.join(self.folder, base + ".csv")
         self.settings_path = os.path.join(self.folder, base + "_settings.json")
-        self._fh = open(self.path, "w", newline="", encoding="utf-8")
-        self._w = csv.writer(self._fh)
-        head = ["slot", "slot_time", "slot_t_unix"]
-        for r in self.runs:
-            head.append(f"{r.cfg.role}.t_read")
-            head += [f"{r.cfg.role}.{c.key} ({c.unit})" for c in r.chans]
-        self._w.writerow(head)
+        for f in self.files:
+            tag = "" if len(self.files) == 1 else "_" + _rate_tag(f.interval_s)
+            f.path = os.path.join(self.folder, base + tag + ".csv")
+            f.fh = open(f.path, "w", newline="", encoding="utf-8")
+            f.w = csv.writer(f.fh)
+            head = ["slot", "slot_time", "slot_t_unix"]
+            for i in f.runs:
+                r = self.runs[i]
+                head.append(f"{r.cfg.role}.t_read")
+                head += [f"{r.cfg.role}.{c.key} ({c.unit})" for c in r.chans]
+            f.w.writerow(head)
+        self.path = self.files[0].path
         self._snapshots = snapshots or {}
-        self.status, self.detail, self.t_end, self.rows = "running", "", None, 0
+        self.status, self.detail, self.t_end = "running", "", None
         self._t_flush = now
         self.write_settings()
 
@@ -368,10 +448,15 @@ class Collection:
                 "sample_rate_hz": 1.0 / self.interval_s, "sample_period_between_samples_s": self.interval_s,
                 "duration_s": self.duration_s or "until stopped", "planned_slots": self.planned_slots(),
                 "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.t_start)) if self.t_start else None,
+                "files": [{"file": os.path.basename(f.path), "sample_rate_hz": 1.0 / f.interval_s,
+                           "instruments": [self.runs[i].cfg.role for i in f.runs]} for f in self.files],
                 "file": os.path.basename(self.path),
                 "instruments": [{"instrument": r.label, "role": r.cfg.role, "kind": r.cfg.kind,
+                                 "sample_rate_hz": 1.0 / r.interval_s, "own_rate": bool(r.cfg.interval_s),
+                                 "planned_samples": self.planned_slots(i),
                                  "quantities": [{"key": c.key, "label": c.label, "unit": c.unit} for c in r.chans],
-                                 "average_n": r.cfg.average_n, "options": r.cfg.options} for r in self.runs]}
+                                 "average_n": r.cfg.average_n, "options": r.cfg.options}
+                                for i, r in enumerate(self.runs)]}
 
     def write_settings(self):
         doc = {"settings_used": self.settings_used(), "instrument_settings_at_start": self._snapshots,
@@ -390,27 +475,29 @@ class Collection:
         if self.status != "running":
             return
         self.status, self.detail, self.t_end = status, detail, self.clock()
-        self._write_rows(final=True)
-        try:
-            if self._fh:
-                self._fh.close()
-        except OSError:
-            pass
-        self._fh = self._w = None
+        for f in self.files:
+            self._write_rows(f, final=True)
+            try:
+                if f.fh:
+                    f.fh.close()
+            except OSError:
+                pass
+            f.fh = f.w = None
         self.write_settings()
 
     # ---- schedule -----------------------------------------------------------------------------------------------
-    def open_slot(self, now: float) -> int:
-        return int(math.floor((now - self.t_start) / self.interval_s + 1e-9))
+    def open_slot(self, now: float, i: Optional[int] = None) -> int:
+        iv = self.runs[i].interval_s if i is not None else self.interval_s
+        return int(math.floor((now - self.t_start) / iv + 1e-9))
 
     def check_time(self, now: Optional[float] = None) -> None:
         """End of the sample period: the slots nobody read are missed; the collection is done."""
         if self.status != "running" or self.duration_s <= 0:
             return
         now = self.clock() if now is None else now
-        if now - self.t_start > self.duration_s + self.interval_s * 0.5:
-            planned = self.planned_slots() or 0
-            for r in self.runs:
+        if all(now - self.t_start > self.duration_s + r.interval_s * 0.5 for r in self.runs):
+            for i, r in enumerate(self.runs):
+                planned = self.planned_slots(i) or 0
                 if r.k < planned:
                     r.missed += planned - r.k
                     r.k = planned
@@ -421,10 +508,10 @@ class Collection:
         if self.status != "running" or r.busy:
             return False
         now = self.clock() if now is None else now
-        planned = self.planned_slots()
+        planned = self.planned_slots(i)
         if planned is not None and r.k >= planned:
             return False
-        return now >= self.t_start + r.k * self.interval_s
+        return now >= self.t_start + r.k * r.interval_s
 
     def taken(self, i: int, res: Dict[str, Any]) -> None:
         r = self.runs[i]
@@ -432,10 +519,11 @@ class Collection:
         if self.status != "running":
             return
         r.errors_in_row = 0
-        self._pending.setdefault(r.k, {})[i] = res
+        self.files[r.group].pending.setdefault(r.k, {})[i] = res
         r.last, r.last_read_s = res["values"], res.get("read_s")
+        r.live = res.get("live") or {}
         r.n += 1
-        self._advance(r)
+        self._advance(i)
 
     def failed(self, i: int, e: Exception) -> None:
         r = self.runs[i]
@@ -446,38 +534,41 @@ class Collection:
         r.errors_in_row += 1
         r.detail = f"read failed: {e}"
         r.missed += 1
-        self._advance(r)
+        self._advance(i)
         if r.errors_in_row >= self.ERRORS_IN_ROW_STOP:
             self.finish("error", f"{r.label}: {self.ERRORS_IN_ROW_STOP} failed reads in a row ({e}) — "
                                  "the linked collection stopped")
 
-    def _advance(self, r: InstrumentRun) -> None:
+    def _advance(self, i: int) -> None:
+        r = self.runs[i]
         k_next = r.k + 1
-        k_now = self.open_slot(self.clock())               # the slot open right now
+        k_now = self.open_slot(self.clock(), i)            # the slot open right now (this instrument's rate)
         if k_now > k_next:                                 # only slots that passed unread are missed
             r.missed += k_now - k_next
             k_next = k_now
-        planned = self.planned_slots()
+        planned = self.planned_slots(i)
         if planned is not None:
             k_next = min(k_next, planned)
         r.k = k_next
-        self._write_rows()
-        if planned is not None and all(x.k >= planned for x in self.runs):
+        self._write_rows(self.files[r.group])
+        if self.duration_s > 0 and all(x.k >= (self.planned_slots(j) or 0) for j, x in enumerate(self.runs)):
             self.finish("done")
 
-    def _write_rows(self, final: bool = False) -> None:
-        """Write every slot all instruments have moved past (or all, at the end) — one row per slot."""
-        upto = max((r.k for r in self.runs), default=0) if final else min((r.k for r in self.runs), default=0)
-        if self._w is None:
+    def _write_rows(self, f: _File, final: bool = False) -> None:
+        """Write every slot all of the file's instruments have moved past (or all, at the end)."""
+        ks = [self.runs[i].k for i in f.runs]
+        upto = max(ks, default=0) if final else min(ks, default=0)
+        if f.w is None:
             return
-        for k in range(self._written_to, upto):
-            got = self._pending.pop(k, {})
+        for k in range(f.written_to, upto):
+            got = f.pending.pop(k, {})
             if not got and not final:
                 continue
-            ts = self.t_start + k * self.interval_s
+            ts = self.t_start + k * f.interval_s
             row = [k, time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) + f".{int((ts % 1) * 1000):03d}",
                    f"{ts:.3f}"]
-            for i, r in enumerate(self.runs):
+            for i in f.runs:
+                r = self.runs[i]
                 res = got.get(i)
                 if res is None:
                     row += [""] * (1 + len(r.chans))
@@ -487,19 +578,20 @@ class Collection:
                     v = res["values"].get(c.key, NAN)
                     row.append("" if not isinstance(v, float) or not math.isfinite(v) else f"{v:.10g}")
             try:
-                self._w.writerow(row)
+                f.w.writerow(row)
             except Exception as e:
                 self.status, self.detail = "error", f"can't write the file: {e}"
                 return
-            self.rows += 1
-        self._written_to = max(self._written_to, upto)
+            f.rows += 1
+        f.written_to = max(f.written_to, upto)
         now = self.clock()
-        if now - self._t_flush > 2.0 and self._fh:
+        if now - self._t_flush > 2.0:
             self._t_flush = now
-            try:
-                self._fh.flush()
-            except Exception:
-                pass
+            for g in self.files:
+                try:
+                    g.fh and g.fh.flush()
+                except Exception:
+                    pass
 
     # ---- status --------------------------------------------------------------------------------------------------
     def progress(self, now: Optional[float] = None) -> Optional[float]:

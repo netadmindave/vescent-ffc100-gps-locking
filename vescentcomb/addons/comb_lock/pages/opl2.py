@@ -239,6 +239,11 @@ class OPL2Page(OPLPage):
         now = time.monotonic()
         self.r_wd_relocks.set(f"{sum(1 for t in w.relocks if now - t < 3600)} / {w.n['relocks']}")
 
+    def on_role_lost(self, role, why):
+        super().on_role_lost(role, why)
+        if role == self.ROLE:                    # the watchdog says "no data" at once, not after the stale time
+            self._last_d, self._t_last_d = None, None
+
     # ---- polls → hops ----------------------------------------------------------------------------------------
     def on_poll(self, role, d):
         super().on_poll(role, d)

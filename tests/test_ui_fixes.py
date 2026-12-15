@@ -90,3 +90,52 @@ def test_every_device_page_has_reconnect_and_it_reopens_the_device(app, world, t
     _pump(app, 2, lambda: bool(win.hub.last("opl2")))
     assert win.hub.last("opl2")                             # polling again
     win.close()
+
+
+def test_a_device_that_drops_out_shows_unknown_not_its_last_state(app, world, tmp_path, monkeypatch):
+    """Patch 26: OPL #2 disconnected but the lock chain, the Overview card and the reference table still said
+    LOCKED / on GPS. Now everything that needs a device says unknown / not connected the moment it drops out,
+    while it reconnects and after a failed poll — and a poll that finishes after the disconnect is ignored."""
+    from vescentcomb.gui import widgets as W
+    from vescentcomb.gui.main_window import MainWindow
+    from vescentcomb_addons.comb_lock.overview import OPL2Card
+    monkeypatch.setattr(W, "confirm", lambda *a, **k: True)
+    s = Settings(tmp_path / "settings.json", autosave_delay=0.05)
+    s.set("ui.data_dir", str(tmp_path))
+    win = MainWindow(s, simulated=True)
+    win.show()
+    res = discovery.assign_roles(discovery.scan_all(), s.get("roles", {}))
+    win.connect_found({r: res.assignments[r] for r in ("opl1", "opl2")}, res)
+    _pump(app, 8, lambda: all(win.hub.has(r) for r in ("opl1", "opl2")))
+    _pump(app, 3, lambda: "UNKNOWN" not in win.chain["laser"].val.text() and bool(win.hub.last("opl2")))
+    card = next(p for p in win.pages["overview"].panels if isinstance(p, OPL2Card))
+    _pump(app, 3, lambda: "NOT CONNECTED" not in card.pill.text())
+    assert "UNKNOWN" not in win.chain["laser"].val.text() and "NOT CONNECTED" not in card.pill.text()
+    old = win.hub.workers["opl2"]
+    good = dict(old.last)
+
+    # reconnecting: unknown at once, and hub.last gives nothing to decide on
+    old._next_try = time.time() + 600                       # (no real reconnect attempt during the test)
+    old.reconnecting = True
+    old.state.emit("opl2", "reconnecting", "lost contact")
+    _pump(app, 0.3)
+    assert "UNKNOWN" in win.chain["laser"].val.text() and "RECONNECTING" in win.chain["laser"].val.text()
+    assert "UNKNOWN" in card.pill.text() and win.hub.last("opl2") == {}
+    assert win.chain_state["laser"]["state"] == "unknown"
+    old.reconnecting = False
+
+    # disconnected: not connected everywhere, and a late poll from the old worker changes nothing
+    win.disconnect_role("opl2")
+    _pump(app, 0.5)
+    assert "UNKNOWN" in win.chain["laser"].val.text() and "NOT CONNECTED" in win.chain["laser"].val.text()
+    assert "NOT CONNECTED" in card.pill.text() and all(r.val.text() == "—" for r, _ in card.reads.values())
+    old.polled.emit("opl2", good)                             # the poll that was in flight
+    _pump(app, 0.5)
+    assert "LOCKED" not in card.pill.text().replace("NOT ", "") and "UNKNOWN" in win.chain["laser"].val.text()
+    from vescentcomb.gui.reference_panel import ReferencePanel, reference_state
+    panel = win.findChildren(ReferencePanel)[0]
+    assert "1/1 ON GPS" in panel.pill.text() and reference_state(win.hub)["opl2"]["in_use"] is None
+    row = panel.rows["opl2"]
+    assert panel.t.item(row, 2).text() == "not connected"
+    win.close()
+    _pump(app, 0.3)

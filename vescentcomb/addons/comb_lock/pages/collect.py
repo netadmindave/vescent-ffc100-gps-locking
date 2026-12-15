@@ -27,7 +27,8 @@ from vescentcomb.core.units import eng
 from vescentcomb.gui import widgets as W
 from vescentcomb.gui.page_base import Page
 
-from ..collect import CATALOG, CollectConfig, Collection, channels_for, check_ready, options_for, read_sample
+from ..collect import (CATALOG, LIVE, CollectConfig, Collection, channels_for, check_ready, options_for,
+                       read_sample)
 
 KEY = "ui.collect"
 
@@ -83,8 +84,20 @@ class InstrumentCard(W.Panel):
         self.b_test = W.button("Test read", slot=self.test_read,
                                tip="Read one sample now and time it (sets the fastest rate the collection can use)")
         self.b_remove = W.button("Remove", slot=lambda: page.remove_card(self))
+        own = float(self.saved.get("rate_hz") or 0.0)
+        self.ck_rate = QCheckBox("Own sample rate")
+        self.ck_rate.setChecked(own > 0)
+        self.ck_rate.setToolTip("Sample this instrument at its own rate instead of the collection's. It still starts "
+                                "and stops with the others; instruments at the same rate share a file.")
+        self.e_rate = W.dspin(own if own > 0 else 1.0, 0.0001, 1000, 4, 0.5, "Hz")
+        self.e_rate.setMinimumWidth(130)
+        self.e_rate.setEnabled(own > 0)
+        self.ck_rate.toggled.connect(lambda on: (self.e_rate.setEnabled(on), self._changed()))
+        self.e_rate.valueChanged.connect(lambda *_: self._changed())
+        rate_box = QWidget()
+        rate_box.setLayout(W.hbox(self.ck_rate, self.e_rate, spacing=8))
         f.addLayout(W.hbox(W.field("Instrument", self.c_inst), W.field("Readings averaged per sample", self.e_avg),
-                           None, self.b_test, self.b_remove, spacing=12))
+                           W.field("Sample rate", rate_box), None, self.b_test, self.b_remove, spacing=12))
         self.l_test = W.label("", "lbl", wrap=True)
         f.addWidget(self.l_test)
         self.dyn = QWidget()                              # rebuilt for each instrument
@@ -220,11 +233,17 @@ class InstrumentCard(W.Panel):
         return CollectConfig(role=self.role() or "", kind=self.kind(),
                              channels=[k for k, c in self._checks.items() if c.isChecked()],
                              average_n=int(self.e_avg.value()),
-                             options={k: float(w.value()) for k, w in self._opts.items()})
+                             options={k: float(w.value()) for k, w in self._opts.items()},
+                             interval_s=(1.0 / self.e_rate.value()) if self.ck_rate.isChecked() else 0.0)
+
+    def rate_hz(self) -> float:
+        """This instrument's sample rate (its own, or the collection's)."""
+        return self.e_rate.value() if self.ck_rate.isChecked() else self.page.e_rate.value()
 
     def _changed(self):
         c = self.config()
-        self.saved = {"role": c.role, "channels": c.channels, "average_n": c.average_n, "options": c.options}
+        self.saved = {"role": c.role, "channels": c.channels, "average_n": c.average_n, "options": c.options,
+                      "rate_hz": self.e_rate.value() if self.ck_rate.isChecked() else 0.0}
         self.page.save_cards()
         self.page.update_plan()
 
@@ -234,6 +253,8 @@ class InstrumentCard(W.Panel):
             return None
         w = self.hub.workers.get(self.role() or "")
         load = 0.0
+        if self.kind() in LIVE:            # its display polls give way to the collection (see LIVE): no load
+            w = None
         if w is not None and getattr(w, "poll_ms", 0) and getattr(w, "poll_s", 0):
             load = max(0.0, min(0.9, (w.poll_ms / 1e3) / (w.poll_s + w.poll_ms / 1e3)))
         return (1.0 - load) / (self.read_s * self.config().average_n)
@@ -281,7 +302,9 @@ class InstrumentCard(W.Panel):
         used = {"phase_fmax_hz": "ceo_phase_rad", "counter_res_hz": "counter_hz"}   # shown only with its quantity
         opts = "".join(f" · {html.escape(k)} {v:g}" for k, v in r.cfg.options.items()
                        if used.get(k) is None or used[k] in r.cfg.channels)
-        self.l_used.setText(f"<b>Settings used</b> — {html.escape(r.label)}<br>Recording: {names}"
+        self.l_used.setText(f"<b>Settings used</b> — {html.escape(r.label)} · {1 / r.interval_s:.4g} Hz"
+                            + (" (own rate)" if r.cfg.interval_s else "")
+                            + f" → {html.escape(os.path.basename(col.files[r.group].path))}<br>Recording: {names}"
                             + (f"<br>{r.cfg.average_n} readings averaged per sample" if r.cfg.average_n > 1 else "")
                             + opts)
         rate = col.actual_rate_hz(i)
@@ -369,7 +392,7 @@ class CollectPage(Page):
         self.bar.setRange(0, 1000)
         self.bar.setTextVisible(False)
         self.l_status = W.label("ready", "lbl", wrap=True)
-        self.t = W.table(["Instrument", "Samples", "Missed", "Rate", "Last read", "State"], 0)
+        self.t = W.table(["Instrument", "Samples", "Missed", "Rate (actual / set)", "Last read", "State"], 0)
         p.add(W.hbox(W.label("Progress", "lbl"), self.bar))
         p.add(self.l_status)
         p.add(self.t)
@@ -468,14 +491,23 @@ class CollectPage(Page):
         self.l_interval.setText(f"one sample every {eng(iv, 's', 4)}")
         planned = int(dur / iv + 1e-9) + 1 if dur > 0 else None
         n = sum(1 for c in self.cards if c.role())
+        own = [c for c in self.cards if c.role() and c.ck_rate.isChecked()]
         bits = [f"{n} instrument{'s' if n != 1 else ''}",
-                f"{planned:,} samples each over {_hms(dur)}" if planned else "until stopped"]
+                (f"{planned:,} samples each at the collection rate over {_hms(dur)}" if own else
+                 f"{planned:,} samples each over {_hms(dur)}") if planned else "until stopped"]
+        if own:
+            rates = {round(c.rate_hz(), 9) for c in self.cards if c.role()}
+            bits.append(", ".join(f"{c.label()} at {c.rate_hz():.4g} Hz" for c in own)
+                        + (f" — {len(rates)} files, one per rate" if len(rates) > 1 else ""))
+        for c in self.cards:
+            fz = c.fastest_hz()
+            if fz and c.rate_hz() > fz:
+                bits.append(f"⚠ {c.rate_hz():.3g} Hz is faster than {c.label()} can read (≈ {fz:.3g} Hz): "
+                            "it will miss samples")
         fast = [(c.fastest_hz(), c.label()) for c in self.cards if c.fastest_hz()]
-        if fast:
+        if fast and not own:
             f, who = min(fast)
             bits.append(f"fastest common rate ≈ {f:.3g} Hz (set by {who})")
-            if 1.0 / iv > f:
-                bits.append(f"⚠ faster than {who} can read: it will miss samples")
         untested = [c.label() for c in self.cards if c.role() and not c.read_s]
         if untested:
             bits.append("Test read to see the fastest rate")
@@ -549,16 +581,61 @@ class CollectPage(Page):
             self.refresh_status()
             return
         c = self.coll
+        self._feed_start(c)
         self.hub.emit_log("COLLECT", f"collection '{c.name}' started: {len(c.runs)} instruments linked, "
-                                     f"{1 / c.interval_s:.4g} Hz, "
-                                     f"{_hms(c.duration_s) if c.duration_s else 'until stopped'} → {c.path}")
+                                     + ", ".join(f"{r.label} {1 / r.interval_s:.4g} Hz" for r in c.runs) + ", "
+                                     f"{_hms(c.duration_s) if c.duration_s else 'until stopped'} → "
+                                     + ", ".join(c.paths))
         self.refresh_status()
+
+    # ---- the instruments' own display polls during a fast collection -----------------------------------------
+    FEED_BELOW_S = 2.0          # sampled at least this often → its display polls give way to the collection
+    SLOW_POLL_S = 5.0           # … and run only every 5 s (a full poll: lock range, beat, reference …)
+
+    def _feed_start(self, c):
+        """A fast collection and the display polls would queue behind each other on the same instrument (each
+        waiting for the other's queries). For an instrument in LIVE sampled faster than FEED_BELOW_S, the polls
+        slow down to one full poll every SLOW_POLL_S, and every sample brings the poll's quick values (servo,
+        error, PLL out) to the screen and the watchdogs instead."""
+        self._fed = {}
+        for r in c.runs:
+            w = self.hub.workers.get(r.cfg.role)
+            if w is None or r.cfg.kind not in LIVE or r.interval_s > self.FEED_BELOW_S:
+                continue
+            r.feeds_display = True
+            dev = w.device
+            self._fed[r.cfg.role] = (w, w.poll_s, getattr(dev, "poll_full_every", None))
+            w.poll_s = max(w.poll_s, self.SLOW_POLL_S)
+            if hasattr(dev, "poll_full_every"):
+                self.hub.call(r.cfg.role, lambda d: setattr(d, "poll_full_every", 1))
+            self.hub.emit_log("COLLECT", f"{r.label}: display polls every {w.poll_s:g} s while the collection "
+                                         "samples it (its samples update the screen)")
+
+    def _feed_end(self):
+        for role, (w, poll_s, full_every) in getattr(self, "_fed", {}).items():
+            if self.hub.workers.get(role) is not w:
+                continue                                    # reconnected / replaced meanwhile: it has its own
+            w.poll_s = poll_s
+            if full_every is not None:
+                self.hub.call(role, lambda d, n=full_every: setattr(d, "poll_full_every", n))
+        self._fed = {}
+
+    def _feed(self, r):
+        """A sample's quick values → the role's latest poll and every display that shows it."""
+        w = self.hub.workers.get(r.cfg.role)
+        if w is None or not r.live or not self.hub.available(r.cfg.role):
+            return
+        d = dict(w.last)
+        d.update(r.live)
+        w.last, w.last_ok = d, time.time()
+        self.hub._on_poll(r.cfg.role, d)
 
     def stop(self):
         if self._starting is not None:
             self._starting["cancelled"] = True
         if self.coll is not None and self.coll.status == "running":
             self.coll.finish("stopped", "stopped by you")
+            self._feed_end()
             self.hub.emit_log("COLLECT", f"collection '{self.coll.name}' stopped · {self.coll.rows} rows")
         self.refresh_status()
 
@@ -597,6 +674,8 @@ class CollectPage(Page):
         if c is None:
             return
         c.taken(i, res)
+        if c.runs[i].feeds_display:
+            self._feed(c.runs[i])
         if c.status != "running":
             self._ended()
 
@@ -613,8 +692,9 @@ class CollectPage(Page):
         if c is None or getattr(c, "_logged", False):
             return
         c._logged = True
+        self._feed_end()
         self.hub.emit_log("COLLECT", f"collection '{c.name}' {c.status}" + (f": {c.detail}" if c.detail else "")
-                          + f" · {c.rows} rows · {c.path}")
+                          + f" · {c.rows} rows · " + ", ".join(c.paths))
         self.refresh_status()
 
     def refresh_status(self):
@@ -644,8 +724,12 @@ class CollectPage(Page):
         dur = _hms(c.duration_s) if c.duration_s > 0 else "until stopped"
         self.l_used.setText(f"<b>Settings used</b> — {html.escape(c.name or '(no name)')}: "
                             f"{len(c.runs)} instruments linked · sample rate {1 / c.interval_s:.4g} Hz "
-                            f"(every {eng(c.interval_s, 's', 4)}) · sample period {dur}<br>"
-                            f"File: {html.escape(c.path)}")
+                            f"(every {eng(c.interval_s, 's', 4)})"
+                            + "".join(f" · {html.escape(r.label)} {1 / r.interval_s:.4g} Hz" for r in c.runs
+                                      if r.cfg.interval_s)
+                            + f" · sample period {dur}<br>"
+                            + ("File: " if len(c.files) == 1 else "Files (one per rate): ")
+                            + html.escape(", ".join(c.paths)))
         kind = {"running": "ok", "done": "ok", "stopped": "idle", "error": "bad"}.get(c.status, "idle")
         self.pill.set(c.status if c.status != "running" else f"recording · {len(c.runs)} linked", kind)
         p = c.progress()
@@ -671,6 +755,8 @@ class CollectPage(Page):
             rate = c.actual_rate_hz(i)
             state = ("failed" if r.errors_in_row >= c.ERRORS_IN_ROW_STOP else
                      ("read error" if r.errors_in_row else c.status))
-            W.set_row(self.t, i, [r.label, f"{r.n:,}" + (f" / {planned:,}" if planned else ""), str(r.missed),
-                                  f"{rate:.3g} Hz" if rate == rate else "—",
+            pl = c.planned_slots(i)
+            W.set_row(self.t, i, [r.label, f"{r.n:,}" + (f" / {pl:,}" if pl else ""), str(r.missed),
+                                  (f"{rate:.3g} / {1 / r.interval_s:.3g} Hz" if rate == rate
+                                   else f"— / {1 / r.interval_s:.3g} Hz"),
                                   f"{r.last_read_s * 1e3:.0f} ms" if r.last_read_s else "—", state])

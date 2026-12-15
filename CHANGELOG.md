@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0 + patch 26
+* A device that is disconnected, reconnecting or not answering no longer shows its last state: the lock-chain
+  boxes, Overview cards, the 10 MHz reference table and the device's page say unknown / not connected (readouts —)
+  until it answers again. A poll that finished after a disconnect no longer puts the old values back (this was why
+  OPL #2 still said LOCKED after it was disconnected). `hub.last()` is empty while a device isn't available, so
+  nothing decides on old values; the status file gives null for locks it can't know.
+* Data collection is much faster on the SLICE-OPLs: a reply is taken as soon as its line has arrived instead of
+  after a 50 ms quiet wait per query (about 5 ms instead of 55 ms a query), the lock range is read every 10 s
+  instead of every sample, and while an OPL is sampled every 2 s or faster its display polls drop to one every
+  5 s and the samples update the screen and the watchdog instead.
+* Data collection: each instrument can have its **own sample rate**; still one start, one stop and one sample
+  period; one CSV per rate when the rates differ (`…_2p5Hz.csv`); the status table shows actual / set rate.
+
 ## 0.1.0 + patch 25
 * Start-up splash (exe): "Vescent Lock Management" (it said "Vescent FFC-100 GPS locking").
 * HP 8563E spectrum analyzer and Rigol MHO5104 oscilloscope back, for Data collection only (roles "sa" and

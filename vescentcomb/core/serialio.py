@@ -48,6 +48,18 @@ def list_serial_ports() -> List[PortInfo]:
     return out
 
 
+def _has_reply_line(data: bytes, echo: str) -> bool:
+    """True when ``data`` ends with a line end and holds a line other than the command's echo."""
+    if not data or data[-1:] not in (b"\r", b"\n"):
+        return False
+    text = data.decode("ascii", errors="replace")
+    for line in text.replace("\r", "\n").split("\n"):
+        t = "".join(line.split()).lower()
+        if t and t != echo:
+            return True
+    return False
+
+
 class SerialLine:
     """Thread-safe ASCII command/response transport.
 
@@ -107,6 +119,37 @@ class SerialLine:
         with self.lock:
             self.write(cmd)
             return self.read(timeout)
+
+    def query_line(self, cmd: str, timeout: Optional[float] = None, settle: float = 0.002) -> str:
+        """Like ``query`` but returns as soon as a reply line has arrived — a line ending in CR or LF that is not
+        just the echo of ``cmd`` — instead of waiting for the line to stay quiet for ``quiet`` seconds after every
+        piece. For one-value replies (``READVOLT 1`` → ``0.0123``) this saves the 50 ms quiet wait per query.
+        A reply that doesn't look like that (no line end, only the echo, a prompt) falls back to the quiet rule."""
+        with self.lock:
+            self.write(cmd)
+            deadline = time.time() + (timeout if timeout is not None else self.timeout)
+            data = b""
+            echo = "".join(cmd.split()).lower()
+            last_rx = None
+            while True:
+                n = self.ser.in_waiting
+                if n:
+                    data += self.ser.read(n)
+                    last_rx = time.time()
+                    if _has_reply_line(data, echo):
+                        time.sleep(settle)                   # the LF of a CR LF pair, if one is still coming
+                        n = self.ser.in_waiting
+                        if n:
+                            data += self.ser.read(n)
+                        break
+                    continue
+                now = time.time()
+                if last_rx is not None and now - last_rx >= self.quiet:
+                    break                                    # quiet rule (no reply line seen)
+                if last_rx is None and now >= deadline:
+                    break
+                time.sleep(0.001)
+            return data.decode("ascii", errors="replace").strip()
 
     def close(self) -> None:
         try:

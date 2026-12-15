@@ -196,6 +196,9 @@ class Hub(QObject):
     polled = Signal(str, dict)
     state = Signal(str, str, str)
     devices_changed = Signal()
+    #: role, why ("not connected" / "reconnecting" / "no reply"): its values are no longer known — every display
+    #: that shows them must say so (unknown / not connected) instead of keeping the last good value
+    lost = Signal(str, str)
 
     def __init__(self, settings):
         super().__init__()
@@ -216,15 +219,47 @@ class Hub(QObject):
         if not self.settings.get("ui.auto_reconnect", True):
             reopen = None
         w = DeviceWorker(role, device, poll_s, reopen=reopen, on_reopen=on_reopen)
-        w.polled.connect(self._on_poll)
-        w.state.connect(self._on_state)
+        w.polled.connect(self._worker_polled)          # bound slots: queued to the GUI thread
+        w.state.connect(self._worker_state)
         self.workers[role] = w
         if found is not None:
             self.found[role] = found
         self.devices_changed.emit()
         return w
 
+    def _current(self, role) -> bool:
+        """Only the role's current worker speaks for it: a poll that finishes after the role was disconnected
+        (or replaced) must not put its last values back on the screen."""
+        w = self.workers.get(role)
+        snd = self.sender()
+        return w is not None and (snd is None or snd is w)
+
+    @Slot(str, dict)
+    def _worker_polled(self, role, data):
+        if self._current(role):
+            self._on_poll(role, data)
+
+    @Slot(str, str, str)
+    def _worker_state(self, role, state, msg):
+        if self._current(role) or state == "closed":
+            self._on_state(role, state, msg)
+
+    def available(self, role: str) -> bool:
+        """Connected, not reconnecting, and its last poll answered: its values can be shown as current."""
+        w = self.workers.get(role)
+        return bool(w is not None and not w.reconnecting and w.fails == 0)
+
+    def why_unavailable(self, role: str) -> str:
+        w = self.workers.get(role)
+        if w is None:
+            return "not connected"
+        if w.reconnecting:
+            return "reconnecting"
+        return "no reply" if w.fails else ""
+
     def _on_state(self, role: str, state: str, msg: str):
+        if state in ("reconnecting", "error"):
+            self.lost.emit(role, self.why_unavailable(role) or state)
         if state in ("reconnecting", "reconnected"):
             self.emit_log(role.upper(), msg)
             if state == "reconnected":
@@ -237,13 +272,18 @@ class Hub(QObject):
         w = self.workers.pop(role, None)
         ev = w.stop(safe, wait=wait) if w else None
         self.devices_changed.emit()
+        if w is not None:
+            self.lost.emit(role, "not connected")
         return ev
 
     def close_all(self, safe: bool = True, timeout: float = 2.0):
         """Close every instrument in parallel and wait at most ``timeout`` seconds in total (worker
         threads are daemons, so one stuck on a slow port can't stop the app from exiting)."""
         events = [w.stop(safe, wait=False) for w in self.workers.values()]
+        roles = list(self.workers)
         self.workers.clear()
+        for r in roles:
+            self.lost.emit(r, "not connected")
         deadline = time.time() + timeout
         for ev in events:
             ev.wait(max(0.0, deadline - time.time()))
@@ -278,8 +318,10 @@ class Hub(QObject):
         return True
 
     def last(self, role: str) -> Dict[str, Any]:
+        """The role's latest poll — empty while it isn't available (disconnected, reconnecting, last poll failed),
+        so nothing is shown or decided on old values."""
         w = self.workers.get(role)
-        return w.last if w else {}
+        return w.last if (w is not None and self.available(role)) else {}
 
     def emit_log(self, tag: str, msg: str):
         self.log.emit(tag, msg)

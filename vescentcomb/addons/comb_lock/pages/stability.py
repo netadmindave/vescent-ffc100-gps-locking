@@ -139,6 +139,12 @@ class StabilityPage(Page):
         if role == "laser":
             self._laser = d
 
+    def on_role_lost(self, role, why):
+        if role == "laser":                      # wavelength / power unknown now, not the last values
+            self._laser = {}
+        if role in ("laser", "opl2"):
+            self.draw(force=True)
+
     # ---- drawing ---------------------------------------------------------------------------------------------------
     def draw(self, force: bool = False):
         if not (force or self.isVisible()):

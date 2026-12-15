@@ -27,6 +27,7 @@ class InstrumentWindow(QMainWindow):
         self.v.setContentsMargins(0, 0, 0, 0)
         self.v.setSpacing(0)
         hub.polled.connect(self._polled)
+        hub.lost.connect(self.on_role_lost)
         hub.devices_changed.connect(self.on_devices_changed)
         geo = settings.get(f"ui.windows.{self.ROLE}.geometry")
         if geo:
@@ -145,6 +146,16 @@ class InstrumentWindow(QMainWindow):
 
     def on_poll(self, d):
         pass
+
+    def on_role_lost(self, role, why):
+        """This window's device dropped out: readouts show —, status pills unknown, until the next good poll."""
+        if role != self.ROLE:
+            return
+        for r in self.findChildren(W.Readout):
+            r.set(None)
+        for p in self.findChildren(W.Pill):
+            if not p.property("keep_on_lost"):
+                p.set("not connected" if why == "not connected" else f"unknown · {why}", "idle")
 
     def on_devices_changed(self):
         pass

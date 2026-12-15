@@ -144,6 +144,7 @@ class MainWindow(QMainWindow):
         self.windows: Dict[str, QMainWindow] = {}
         self._build_status()
         self.hub.polled.connect(self._on_poll)
+        self.hub.lost.connect(self._on_lost)
         self.hub.state.connect(self._on_state)
         self.hub.devices_changed.connect(self._refresh_nav)
         self.hub.log.connect(self._last_log)
@@ -617,6 +618,14 @@ class MainWindow(QMainWindow):
             if r:
                 self.chain[spec.key].set(*r)
                 self.chain_state[spec.key] = {"caption": spec.caption, "text": r[0], "state": r[1]}
+
+    def _on_lost(self, role, why):
+        """A device dropped out: every lock-chain box that depends on it says unknown, never its last state."""
+        for spec in REGISTRY.chain:
+            if spec.role == role:
+                text = f"unknown · {why}"
+                self.chain[spec.key].set(text, "idle")
+                self.chain_state[spec.key] = {"caption": spec.caption, "text": text, "state": "unknown"}
 
     def metadata(self):
         """Bench state written into the header of every data file (vescentcomb.datafile)."""

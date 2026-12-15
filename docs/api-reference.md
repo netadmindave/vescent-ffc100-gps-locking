@@ -388,6 +388,7 @@ Thread-safe ASCII command/response transport.
 - `close(self)`
 - `is_open`
 - `query(self, cmd, timeout=None)`
+- `query_line(self, cmd, timeout=None, settle=0.002)` — Like ``query`` but returns as soon as a reply line has arrived — a line ending in CR or LF that is not just the echo of ``cmd`` — instead of waiting for the line to stay quiet for ``quiet`` seconds after every piece. For one-value replies (``READVOLT 1`` → ``0.0123``) this saves the 50 ms quiet wait per query. A reply that doesn't look like that (no line end, only the echo, a prompt) falls back to the quiet rule.
 - `read(self, timeout=None)` — Wait for the reply to begin, then drain until the line goes quiet.
 - `timeout`
 - `write(self, cmd)`
@@ -641,11 +642,13 @@ Reusable Overview building blocks for add-ons.
 Base for anything placed on the Overview page by an add-on.
 
 - `on_devices_changed(self)`
+- `on_lost(self, role, why)` — ``role`` dropped out (not connected / reconnecting / no reply): stop showing its values as current.
 - `on_poll(self, role, d)`
 
 ### class `RoleCard(hub, settings, main=None)`
 
 - `on_devices_changed(self)`
+- `on_lost(self, role, why)` — ``role`` dropped out (not connected / reconnecting / no reply): stop showing its values as current.
 - `on_poll(self, role, d)`
 - `transform(self, d)`
 
@@ -786,6 +789,7 @@ A scrollable page bound to one or more roles. Subclasses build ``self.content``.
 - `header(self, title, sub='', pills=(), buttons=())`
 - `on_devices_changed(self)`
 - `on_poll(self, role, data)`
+- `on_role_lost(self, role, why)` — ``role`` dropped out (not connected / reconnecting / no reply). On its own page every readout shows — and every status pill says unknown until the next good poll — never the last good value.
 - `reconnect_button(self, role)` — Close this device's connection and open it again (the instrument's settings aren't changed).
 - `remember_state(self, role=None)` — Read the device snapshot and store it as 'last session' in the settings file.
 - `resizeEvent(self, e)`
@@ -834,6 +838,7 @@ Overview panel: which instruments use the 10 MHz (GPS) reference, and whether it
 
 ### class `ReferencePanel(hub, settings, main=None)`
 
+- `on_lost(self, role, why)` — Not connected / reconnecting / no reply: whether it is on GPS isn't known now.
 - `on_poll(self, role, d)`
 - `rebuild(self)`
 - `set_ref(self, role, opt, on)`
@@ -1043,6 +1048,7 @@ Base for separate instrument windows (scopes, analyzers, generators, meter, Supe
 - `make_toolbar(self, items=())` — Top bar: buttons (text, kind, slot) or widgets, then a connection pill + address.
 - `on_devices_changed(self)`
 - `on_poll(self, d)`
+- `on_role_lost(self, role, why)` — This window's device dropped out: readouts show —, status pills unknown, until the next good poll.
 - `save_columns(self, stem, header, columns, ask=True, meta=None)` — CSV with the bench-state header (see vescentcomb.datafile).
 - `showEvent(self, e)`
 
@@ -1061,15 +1067,17 @@ One worker thread per device: a job queue plus a ~1 Hz poll.
 All workers, the event log and the poll logger.
 
 - `attach(self, role, device, found=None, poll_s=1.0, reopen=None, on_reopen=None)`
+- `available(self, role)` — Connected, not reconnecting, and its last poll answered: its values can be shown as current.
 - `call(self, role, fn, on_done=None, on_error=None, log=None)`
 - `close_all(self, safe=True, timeout=2.0)` — Close every instrument in parallel and wait at most ``timeout`` seconds in total (worker threads are daemons, so one stuck on a slow port can't stop the app from exiting).
 - `detach(self, role, safe=True, wait=True)` — Stop the role's worker. With ``wait=False`` the window never blocks: the returned Event is set once the instrument is closed.
 - `device(self, role)`
 - `emit_log(self, tag, msg)`
 - `has(self, role)`
-- `last(self, role)`
+- `last(self, role)` — The role's latest poll — empty while it isn't available (disconnected, reconnecting, last poll failed), so nothing is shown or decided on old values.
 - `start_logging(self, folder)`
 - `stop_logging(self)`
+- `why_unavailable(self, role)`
 
 
 ## `vescentcomb.settings`
@@ -1172,7 +1180,7 @@ Data collection: record chosen quantities from several instruments together, as 
 ### class `Channel(key, label, unit, read, group='', default=False)`
 
 
-### class `CollectConfig(role='', kind='', channels=…, average_n=1, options=…)`
+### class `CollectConfig(role='', kind='', channels=…, average_n=1, options=…, interval_s=0.0)`
 
 
 ### class `Collection(items, folder, name='', interval_s=1.0, duration_s=600.0, clock=…)`
@@ -1185,9 +1193,11 @@ Status: ready → running → done / stopped / error.
 - `failed(self, i, e)`
 - `finish(self, status='done', detail='')`
 - `finishes_at(self)`
-- `open_slot(self, now)`
-- `planned_slots(self)`
+- `open_slot(self, now, i=None)`
+- `paths`
+- `planned_slots(self, i=None)` — Samples planned for instrument ``i`` (None = at the collection's rate); None = until stopped.
 - `progress(self, now=None)`
+- `rows`
 - `settings_used(self)`
 - `start(self, snapshots=None, t0=None)`
 - `taken(self, i, res)`
@@ -1197,7 +1207,7 @@ Status: ready → running → done / stopped / error.
 
 One instrument's part of a running collection.
 
-- `sample(self, dev)` — Read the chosen quantities (averaged); runs on the instrument's worker thread.
+- `sample(self, dev)` — Read the chosen quantities (averaged); runs on the instrument's worker thread. For an instrument whose display polls are paused during a fast collection, the poll's quick values are read too (shared with the quantities: no extra query when they are recorded) so the screen and watchdogs stay live.
 
 ### `channels_for(kind)`
 
@@ -1207,7 +1217,7 @@ Why the linked collection can't start ([] = it can). Every instrument must be ab
 
 ### `options_for(kind)`
 
-### `read_sample(dev, chans, average_n=1, options=None, clock=…)`
+### `read_sample(dev, chans, average_n=1, options=None, clock=…, live=None)`
 
 
 ## `vescentcomb_addons.comb_lock.comb_link`

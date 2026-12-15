@@ -215,3 +215,144 @@ def test_analyzer_and_scope_in_a_linked_collection(world, tmp_path):
     assert "sa.counter_hz (Hz)" in rows[0] and "scope.ch1_vpp (V)" in rows[0] and len(rows) >= 5
     sa.close()
     scope.close()
+
+
+# ---- patch 26: each instrument at its own rate ------------------------------------------------------------------
+def test_each_instrument_at_its_own_rate_one_file_per_rate(tmp_path, all_addons):
+    from vescentcomb_addons.comb_lock.collect import Collection, CollectConfig
+    t = [1.8e9]
+    items = [("OPL #1", CollectConfig("opl1", "sliceopl", ["beat_mhz"])),                       # collection rate
+             ("OPL #2", CollectConfig("opl2", "sliceopl", ["error_v"], interval_s=0.1)),        # own: 10 Hz
+             ("FFC", CollectConfig("opl3", "sliceopl", ["pll_out_v"], interval_s=0.5))]         # same as collection
+    col = Collection(items, str(tmp_path), "rates", interval_s=0.5, duration_s=2.0, clock=lambda: t[0])
+    col.start()
+    _run(col, [FakeOPL(t, 0.001), FakeOPL(t, 0.001), FakeOPL(t, 0.001)], t)
+    assert col.status == "done", col.detail
+    assert [col.planned_slots(i) for i in range(3)] == [5, 21, 5]
+    assert [r.n for r in col.runs] == [5, 21, 5] and all(r.missed == 0 for r in col.runs)
+    assert len(col.files) == 2 and col.runs[0].group == col.runs[2].group != col.runs[1].group
+    names = sorted(os.path.basename(p) for p in col.paths)
+    assert names[0].startswith("rates_") and names[0].endswith("_10Hz.csv") and names[1].endswith("_2Hz.csv")
+    slow = list(csv.reader(open([p for p in col.paths if p.endswith("_2Hz.csv")][0], encoding="utf-8")))
+    fast = list(csv.reader(open([p for p in col.paths if p.endswith("_10Hz.csv")][0], encoding="utf-8")))
+    assert "opl1.beat_mhz (MHz)" in slow[0] and "opl3.pll_out_v (V)" in slow[0] and len(slow) == 6
+    assert fast[0][3:] == ["opl2.t_read", "opl2.error_v (V)"] and len(fast) == 22
+    assert float(fast[2][2]) - float(fast[1][2]) == pytest.approx(0.1)          # the slot clock at 10 Hz
+    assert float(slow[1][2]) == pytest.approx(float(fast[1][2]))                # … same start time
+    doc = json.load(open(col.settings_path, encoding="utf-8"))["settings_used"]
+    assert [x["sample_rate_hz"] for x in doc["instruments"]] == [2.0, 10.0, 2.0] and len(doc["files"]) == 2
+
+
+def test_samples_carry_the_display_values_and_lock_range_is_read_rarely(all_addons):
+    from vescentcomb_addons.comb_lock.collect import LIVE, InstrumentRun, CollectConfig
+    t = [0.0]
+    d = FakeOPL(t)
+    n = {"rng": 0}
+    real = d.get_lock_range
+    d.get_lock_range = lambda: (n.__setitem__("rng", n["rng"] + 1), real())[1]
+    r = InstrumentRun(CollectConfig("opl2", "sliceopl", ["error_v", "locked"]))
+    r.feeds_display = True
+    for _ in range(5):
+        res = r.sample(d)
+    assert set(res["live"]) == {k for k, _ in LIVE["sliceopl"]} and res["live"]["error_v"] == 0.01
+    assert n["rng"] == 1                                       # LOCKRNG? once, not every sample
+
+
+# ---- fast OPL replies --------------------------------------------------------------------------------------------
+class _ScriptedPort:
+    """A serial port that answers each write with timed pieces: [(delay_s, bytes), …]."""
+
+    def __init__(self, script):
+        self.script, self.rx, self.t0, self.timeout, self.is_open = script, [], 0.0, 1.0, True
+
+    def write(self, b):
+        self.t0 = time.time()
+        self.rx = list(self.script(b.decode()))
+
+    def flush(self):
+        pass
+
+    def reset_input_buffer(self):
+        pass
+
+    @property
+    def in_waiting(self):
+        now = time.time() - self.t0
+        return sum(len(p) for dt, p in self.rx if dt <= now)
+
+    def read(self, n):
+        now = time.time() - self.t0
+        out = b"".join(p for dt, p in self.rx if dt <= now)
+        self.rx = [(dt, p) for dt, p in self.rx if dt > now]
+        return out
+
+
+@pytest.mark.parametrize("script, want", [
+    (lambda c: [(0.002, b"0.0123\r\n")], "0.0123"),                                   # value only
+    (lambda c: [(0.001, c.encode() + b"\n"), (0.02, b"0.0123\r\n")], "0.0123"),       # echo, then the value later
+    (lambda c: [(0.001, b"READVOLT 1 0."), (0.01, b"0123\r")], "0.0123"),             # one line, in two pieces
+])
+def test_query_line_returns_at_the_reply_line_not_after_the_quiet_wait(script, want):
+    from vescentcomb.core.serialio import SerialLine
+    line = SerialLine(ser=_ScriptedPort(script), eol="\r")
+    t = time.time()
+    raw = line.query_line("READVOLT 1")
+    took = time.time() - t
+    assert raw.split()[-1] == want
+    assert took < 0.045                                         # the old reader waited ≥ 50 ms after every piece
+
+
+def test_query_line_falls_back_to_the_quiet_rule():
+    from vescentcomb.core.serialio import SerialLine
+    line = SerialLine(ser=_ScriptedPort(lambda c: [(0.001, b"0.5>")]), eol="\r")      # no line end: a prompt
+    t = time.time()
+    assert line.query_line("PLLMAX?") == "0.5>"
+    assert 0.045 < time.time() - t < 0.5
+    line = SerialLine(ser=_ScriptedPort(lambda c: []), eol="\r")
+    line.ser.timeout = 0.1
+    assert line.query_line("SERVO?") == ""                                              # no reply: the timeout
+
+
+def test_page_own_rate_and_display_fed_by_samples(world, tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from vescentcomb import discovery
+    from vescentcomb.gui import widgets as W
+    from vescentcomb.gui.main_window import MainWindow
+    from vescentcomb.settings import Settings
+    app = QApplication.instance() or QApplication([])
+    s = Settings(tmp_path / "s.json", autosave=False)
+    s.set("ui.data_dir", str(tmp_path))
+    win = MainWindow(s, simulated=True)
+    win.show()
+    res = discovery.assign_roles(discovery.scan_all(), {})
+    win.connect_found({r: res.assignments[r] for r in ("opl2", "laser")}, res)
+    _pump(app, 8, lambda: all(win.hub.has(r) for r in ("opl2", "laser")))
+    page = win.pages["collect"]
+    c1 = page.cards[0]
+    W.set_combo_data(c1.c_inst, "opl2")
+    c1.ck_rate.setChecked(True)
+    c1.e_rate.setValue(5.0)
+    c2 = page.add_card()
+    W.set_combo_data(c2.c_inst, "laser")
+    page.e_rate.setValue(1.0)
+    page.e_m.setValue(0)
+    page.e_s.setValue(3)
+    assert "OPL #2" in page.l_plan.text() and "2 files" in page.l_plan.text()
+    w = win.hub.workers["opl2"]
+    poll_before = w.poll_s
+    page.start()
+    _pump(app, 3, lambda: page.coll is not None and page.coll.status == "running")
+    col = page.coll
+    assert w.poll_s == page.SLOW_POLL_S                        # the display polls gave way to the samples
+    _pump(app, 2)
+    t_poll = w.poll_n
+    _pump(app, 1)
+    assert w.poll_n - t_poll <= 1 and win.hub.last("opl2").get("servo_on") is not None
+    _pump(app, 8, lambda: col.status != "running")
+    assert col.status == "done", col.detail
+    a, b = col.runs
+    assert a.interval_s == pytest.approx(0.2) and b.interval_s == pytest.approx(1.0)
+    assert a.n >= 14 and b.n >= 3 and len(col.paths) == 2
+    assert w.poll_s == poll_before                             # back as it was
+    win.close()
+    _pump(app, 0.3)

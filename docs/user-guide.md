@@ -170,8 +170,8 @@ Choose the OPL #2 and laser in **Devices** once; settings from the old Laser Loc
 collection**: they all start at the same moment, sample on the same clock and stop together, into one file.
 
 1. **Collection** — the folder (Browse…; Open shows it), a name, the **sample rate** (Hz; the time between samples
-   is shown) and the **sample period** — how long to record (h, min, s) or *until stopped*. These are the same for
-   every instrument.
+   is shown) and the **sample period** — how long to record (h, min, s) or *until stopped*. The sample period, the
+   start and the stop are the same for every instrument; the rate is too unless a card has its own.
 2. **Instruments** — one card per instrument (**Add instrument** for more). Choosing the instrument switches the
    card to what it can record, grouped, with the usual ones ticked (All / None), and its own options:
    * SLICE-OPL #1 / #2 — beat counter (READBN?), reference, the READVOLT voltages (error, error ×8, integrator,
@@ -189,9 +189,14 @@ collection**: they all start at the same moment, sample on the same clock and st
      duty cycle, rise time (the scope's own measurements, on its current settings).
    The HP 8563E and the Rigol are only for Data collection: connect them in **Devices** ("Spectrum analyzer ·
    HP 8563E (data collection)", "Oscilloscope · Rigol MHO5104 (data collection)"); no other page uses them.
-   Each card also has *readings averaged per sample* and **Test read**: one sample now, timed. The Collection panel
-   then shows the fastest common rate (set by the slowest instrument, allowing for its display polls, which keep the
-   watchdogs and invert hops running and so aren't paused) and warns if the chosen rate is faster.
+   Each card also has *readings averaged per sample*, **Own sample rate** (tick it and set a rate to sample that
+   instrument faster or slower than the collection — e.g. OPL #2 at 2.5 Hz while the laser is read at 0.2 Hz) and
+   **Test read**: one sample now, timed, with the fastest rate that instrument can keep. The Collection panel warns
+   when an instrument's rate is faster than it can read.
+   While a SLICE-OPL is sampled every 2 s or faster, its own display polls drop to one full poll every 5 s and each
+   sample updates the screen instead (servo, error, PLL out: the lock-chain box, the Overview card, the OPL #2
+   watchdog), so the two don't queue behind each other on the serial line. Its lock range is read every 10 s
+   rather than with every sample. The polls go back to normal when the collection ends.
 3. **Start** — all or none. Every card is checked first (an instrument chosen, connected, at least one quantity,
    not chosen twice) and every instrument's own settings are read; if any of that fails **none of the instruments
    start** and no file is written — the reasons are shown in red. **Stop** stops the whole collection.
@@ -205,8 +210,17 @@ same settings.
 Files, in the chosen folder: `<name>_<start>.csv` — one row per slot: slot number and time, then for each instrument
 the time it was actually read and its quantities (with units in the column names; blank = that instrument missed
 the slot) — and `<name>_<start>_settings.json` (the settings used, every instrument's own settings at the start,
-and the result). A sample may be read late within its slot (the instrument was busy with a display poll); a slot
+and the result). With instruments at different rates there is one CSV per rate — `<name>_<start>_2p5Hz.csv`,
+`<name>_<start>_0p2Hz.csv` … (p = decimal point) — each with the instruments at that rate; every file's slot clock
+starts at the same moment, so `slot_t_unix` lines them up. A sample may be read late within its slot (the instrument was busy with a display poll); a slot
 that passes entirely unread is *missed*. Closing the app stops the collection and closes the file.
+
+## When a device drops out
+
+A value that needs an instrument is shown only while that instrument is connected and answering. When it is
+disconnected, is reconnecting or its last poll got no reply, every lock-chain box, Overview card, reference row and
+the device's own page says **unknown · not connected / reconnecting / no reply** (readouts show —), never the last
+good value, until the next good poll. The status file and data-file headers record such locks as unknown (null).
 
 ## Typing in live boxes
 

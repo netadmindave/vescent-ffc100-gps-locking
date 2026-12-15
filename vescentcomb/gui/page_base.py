@@ -35,6 +35,7 @@ class Page(QWidget):
         self._sticky_for: Optional[QTabWidget] = None
         self.scroll_area.verticalScrollBar().valueChanged.connect(lambda *_: self._update_sticky())
         hub.polled.connect(self._polled)
+        hub.lost.connect(self.on_role_lost)
         hub.devices_changed.connect(self.on_devices_changed)
 
     # sticky tabs: the page's tab bar stays at the top while the page scrolls ---------------------------
@@ -161,6 +162,17 @@ class Page(QWidget):
 
     def on_poll(self, role: str, data: dict):
         pass
+
+    def on_role_lost(self, role: str, why: str):
+        """``role`` dropped out (not connected / reconnecting / no reply). On its own page every readout shows —
+        and every status pill says unknown until the next good poll — never the last good value."""
+        if role != self.ROLE:
+            return
+        for r in self.findChildren(W.Readout):
+            r.set(None)
+        for p in self.findChildren(W.Pill):
+            if not p.property("keep_on_lost"):
+                p.set("not connected" if why == "not connected" else f"unknown · {why}", "idle")
 
     def on_devices_changed(self):
         pass
